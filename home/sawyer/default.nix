@@ -98,7 +98,6 @@ in
     gimp
     firefox
     _1password-gui
-    inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.polytoken
   ];
 
   # ── SSH / signing identity ─────────────────────────
@@ -181,8 +180,6 @@ in
       export OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true
       alias vim=nvim
       alias vi=nvim
-      alias poly="polytoken"
-      alias ask="polytoken exec"
       export PI_AGENTS_NODE="${pkgs.nodejs_24}/bin/node"
     '';
   };
@@ -199,24 +196,12 @@ in
       export OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true
       alias vim=nvim
       alias vi=nvim
-      alias poly="polytoken"
-      alias ask="polytoken exec"
       export PI_AGENTS_NODE="${pkgs.nodejs_24}/bin/node"
       eval "$(direnv hook zsh)"
     '';
   };
 
   # ── Shared dotfiles ─────────────────────────────────
-  xdg.configFile."polytoken/config.yaml" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/polytoken/config.yaml";
-    force = true;
-  };
-
-  xdg.configFile."polytoken/facets" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/polytoken/facets";
-    force = true;
-  };
-
   xdg.configFile."eca/config.json" = {
     source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/eca/config.json";
     force = true;

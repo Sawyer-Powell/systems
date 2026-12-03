@@ -31,9 +31,6 @@ in
           cargoLock.lockFile = "${src}/Cargo.lock";
         };
     }
-    // lib.optionalAttrs (builtins.elem system [ "x86_64-linux" "aarch64-linux" ]) {
-      polytoken = import ./custom_packages/polytoken.nix { inherit pkgs; };
-    }
     // lib.optionalAttrs (system == "x86_64-linux") {
       syncthing-store-iso = self.nixosConfigurations.syncthing-store-installer.config.system.build.isoImage;
       brightness = pkgs.writeShellApplication {

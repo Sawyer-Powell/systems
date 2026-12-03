@@ -1,8 +1,0 @@
-version: 2
-allow:
-- tool: shell_exec
-  args:
-    command_tokens:
-    - nix
-    - flake
-    - '*'
