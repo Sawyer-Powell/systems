@@ -1,0 +1,11 @@
+{
+  "id": "displayOff",
+  "name": "Display Off",
+  "description": "Turn off displays from the Control Center",
+  "version": "1.0.0",
+  "author": "sawyer",
+  "type": "widget",
+  "capabilities": ["control-center"],
+  "component": "./DisplayOffWidget.qml",
+  "icon": "monitor"
+}

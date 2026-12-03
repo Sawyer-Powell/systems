@@ -15,10 +15,6 @@
 
   # ── Networking ──────────────────────────────────────
   networking.networkmanager.enable = true;
-  networking.firewall = {
-    allowedTCPPorts = [ 22000 ];
-    allowedUDPPorts = [ 22000 21027 ];
-  };
 
   # ── Audio ───────────────────────────────────────────
   services.pipewire = {
@@ -41,9 +37,9 @@
 
   # ── Secrets / keyring ───────────────────────────────
   # GNOME Keyring provides the Freedesktop Secret Service used by apps like Zed.
-  # SDDM unlocks it via PAM when logging in with the user password.
+  # greetd (Dux Greeter) unlocks it via PAM when logging in with the user password.
   services.gnome.gnome-keyring.enable = true;
-  security.pam.services.sddm.enableGnomeKeyring = true;
+  security.pam.services.greetd.enableGnomeKeyring = true;
   environment.systemPackages = with pkgs; [
     libsecret # secret-tool for shell secret cache reads/writes
     seahorse  # GUI for inspecting the login keyring
@@ -84,7 +80,29 @@
   # ── SSH for remote management ───────────────────────
   services.openssh = {
     enable = true;
-    settings.PasswordAuthentication = false;
+    hostKeys = [
+      {
+        path = "/etc/ssh/ssh_host_mldsa44_ed25519_key";
+        type = "mldsa44-ed25519";
+      }
+      {
+        bits = 4096;
+        path = "/etc/ssh/ssh_host_rsa_key";
+        type = "rsa";
+      }
+    ];
+    settings = {
+      PasswordAuthentication = false;
+      KexAlgorithms = [
+        "mlkem768x25519-sha256"
+        "sntrup761x25519-sha512"
+        "sntrup761x25519-sha512@openssh.com"
+        "ecdh-sha2-nistp384"
+        "ecdh-sha2-nistp521"
+        "diffie-hellman-group16-sha512"
+        "diffie-hellman-group18-sha512"
+      ];
+    };
   };
 
   # ── Firmware / Bluetooth ────────────────────────────
@@ -93,5 +111,4 @@
     enable = true;
     powerOnBoot = true;
   };
-  services.blueman.enable = true;
 }

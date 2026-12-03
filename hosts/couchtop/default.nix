@@ -1,24 +1,11 @@
 { config, pkgs, lib, inputs, ... }:
 
-let
-  bigSurWallpaper = ../../dotfiles/wallpapers/macos-big-sur-dark.jpg;
-
-  sddmBigSurTheme = pkgs.stdenvNoCC.mkDerivation {
-    pname = "sddm-big-sur-theme";
-    version = "1.0";
-    src = ../../dotfiles/sddm/big-sur;
-
-    installPhase = ''
-      mkdir -p $out/share/sddm/themes/big-sur/Backgrounds
-      cp -r . $out/share/sddm/themes/big-sur
-      cp ${bigSurWallpaper} $out/share/sddm/themes/big-sur/Backgrounds/macos-big-sur-dark.jpg
-    '';
-  };
-in
 {
   imports = [
     ./hardware-configuration.nix
     ../../nixos.nix
+    inputs.pdf_ocr.nixosModules.default
+    inputs.rex.nixosModules.default
   ];
 
   # ── Identity ────────────────────────────────────────
@@ -33,7 +20,7 @@ in
   boot.initrd.kernelModules = [ "amdgpu" ];
 
   # Bridge the external monitor's DDC/CI brightness control into the standard
-  # Linux backlight interface so Waybar can provide a native slider.
+  # Linux backlight interface for seamless desktop brightness control.
   boot.extraModulePackages = [ config.boot.kernelPackages.ddcci-driver ];
   boot.kernelModules = [ "i2c-dev" "ddcci" "ddcci_backlight" ];
 
@@ -78,9 +65,6 @@ in
     "vm.compaction_proactiveness" = 0;
   };
 
-  # Mullvad VPN daemon. The CLI and GUI require this system service.
-  services.mullvad-vpn.enable = true;
-
   # Tailscale mesh VPN. Authentication remains an explicit one-time
   # `sudo tailscale up` so no reusable auth key is stored in this repository.
   services.tailscale = {
@@ -89,14 +73,42 @@ in
   };
 
   # ── Media server (Jellyfin) ─────────────────────────
+  # Keep Jellyfin off the LAN/public firewall; expose only via Tailscale.
+  # After `sudo tailscale up`, optionally run `sudo tailscale serve --bg 8096`
+  # to wrap Jellyfin in Tailscale HTTPS (TLS 1.3 X25519MLKEM768).
   services.jellyfin = {
     enable = true;
-    openFirewall = true;
+    openFirewall = false;
     group = "media";
   };
 
+  networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ 8096 ];
+
   users.groups.media = {};
   users.users.jellyfin.extraGroups = [ "media" "render" "video" ];
+
+  # ── PDF OCR web server ──────────────────────────────
+  # Keep ocr-webserver bound to loopback and off the LAN/public firewall;
+  # expose via Tailscale Service (`svc:pdf-ocr` -> https://pdf-ocr.elver-ray.ts.net).
+  # OPENROUTER_API_KEY lives out-of-band in root-owned 0600 /etc/ocr-webserver/env.
+  services.ocr-webserver = {
+    enable = true;
+    listenAddress = "127.0.0.1:3000";
+    environmentFile = "/etc/ocr-webserver/env";
+    openFirewall = false;
+  };
+
+  # ── Rex terminal server ─────────────────────────────
+  # Expose Rex Login Server over Tailscale Serve (default HTTPS port 7297,
+  # which Rex clients try automatically without conflicting with port 443).
+  # Authenticates callers via Tailscale identity and opens a PAM session as sawyer.
+  services.rex.loginServer = {
+    enable = true;
+    socketActivation = true;
+    accounts.sawyer.principals = [ "tailscale:sawyerhpowell@gmail.com" ];
+    defaults."tailscale:sawyerhpowell@gmail.com" = "sawyer";
+    tailscaleServe.enable = true;
+  };
 
   # Desktop file-management support: trash/network locations and removable drives.
   services.gvfs.enable = true;
@@ -112,49 +124,55 @@ in
     nodejs_22
     pnpm
     ddcutil          # monitor brightness via DDC/CI
-    nautilus          # graphical file manager
     fooyin            # local music library player with MPRIS support
     playerctl         # MPRIS media keys: play/pause/next/previous
-    blueman           # Bluetooth GUI/manager
-    bibata-cursors   # Shared cursor theme for SDDM and Niri
-    sddmBigSurTheme  # SDDM greeter theme
+    bibata-cursors   # Shared cursor theme for Dux Greeter and Niri
 
     # Niri X11 app support: Steam and other X11 apps need
     # xwayland-satellite in PATH for niri's automatic integration.
     xwayland-satellite
 
+    dux-gop
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.brightness
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.eden
   ];
 
-  # Waybar uses Nerd Font symbols for its compact status controls. Keep the
-  # text and icon families Nix-managed so icon rendering does not depend on a
-  # manually installed user font.
+  # Keep Nerd Font families Nix-managed for terminals and shell UI.
   fonts.packages = [ pkgs.nerd-fonts.jetbrains-mono ];
 
-  # ── Niri Wayland compositor ────────────────────────
+  # ── Niri Wayland compositor + Dux desktop suite ────
   programs.niri.enable = true;
   systemd.user.services.niri.enableDefaultPath = false;
-  services.displayManager.sddm = {
-    enable = true;
-    wayland = {
-      enable = true;
-      compositor = "kwin";
-    };
-    theme = "big-sur";
-    extraPackages = [ sddmBigSurTheme ];
 
-    # Keep SDDM's greeter cursor in sync with Niri's cursor config.
-    # SDDM/Wayland cursor handling is compositor-dependent; using KWin avoids
-    # Weston greeter cursor issues and needs Qt layer-shell integration.
-    settings = {
-      General.GreeterEnvironment = "QT_WAYLAND_SHELL_INTEGRATION=layer-shell,XCURSOR_THEME=Bibata-Modern-Ice,XCURSOR_SIZE=24";
-      Theme = {
-        CursorTheme = "Bibata-Modern-Ice";
-        CursorSize = 24;
-      };
+  programs.dux-shell.enable = true;
+
+  services.displayManager.dux-greeter = {
+    enable = true;
+    compositor = {
+      name = "niri";
+      customConfig = ''
+        output "LG Electronics LG ULTRAGEAR+ 408NTTQ8J449" {
+            scale 1.5
+        }
+
+        cursor {
+            xcursor-theme "Bibata-Modern-Ice"
+            xcursor-size 24
+        }
+      '';
     };
+    configHome = "/home/sawyer";
   };
+
+  programs.dux-files = {
+    enable = true;
+    systemd.enable = true;
+    portal.enable = true;
+  };
+  xdg.portal.config.niri."org.freedesktop.impl.portal.FileChooser" = [ "dfiles" ];
+
+  programs.dux-search.enable = true;
+
   services.displayManager.defaultSession = "niri";
 
   # Password login lets PAM unlock the user's Secret Service keyring at session start.

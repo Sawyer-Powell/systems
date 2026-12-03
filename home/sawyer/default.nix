@@ -13,22 +13,6 @@ in
   home.username = username;
   home.homeDirectory = userHome;
 
-  # ── File synchronization ─────────────────────────────
-  # Keep device identities local for initial bootstrap. Devices and additional
-  # folders may be added through the local UI at http://127.0.0.1:8384.
-  services.syncthing = lib.mkIf isPersonal {
-    enable = true;
-    overrideDevices = false;
-    overrideFolders = false;
-    guiAddress = "127.0.0.1:8384";
-
-    settings.folders.shared = {
-      path = "${userHome}/Sync/shared";
-      label = "Shared";
-      type = "sendreceive";
-    };
-  };
-
   # ── Packages shared across Linux/macOS where available ─
   home.packages = with pkgs; [
     zellij
@@ -40,6 +24,7 @@ in
     jq
     gh
     git
+    openssh
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.mont
     jjui
     jujutsu
@@ -115,13 +100,44 @@ in
       "$HOME/.1password/agent.sock";
   };
 
-  programs.ssh = lib.mkIf isPersonal {
+  programs.ssh = {
     enable = true;
     enableDefaultConfig = false;
-    settings."*".IdentityAgent = if pkgs.stdenv.isDarwin then
-      ''"${userHome}/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"''
-    else
-      "~/.1password/agent.sock";
+    settings."*" = {
+      KexAlgorithms = lib.concatStringsSep "," [
+        "mlkem768x25519-sha256"
+        "sntrup761x25519-sha512"
+        "sntrup761x25519-sha512@openssh.com"
+        "ecdh-sha2-nistp384"
+        "ecdh-sha2-nistp521"
+        "diffie-hellman-group16-sha512"
+        "diffie-hellman-group18-sha512"
+        "curve25519-sha256"
+      ];
+      HostKeyAlgorithms = lib.concatStringsSep "," (
+        lib.optionals pkgs.stdenv.isLinux [
+          "ssh-mldsa44-ed25519-cert"
+          "ssh-mldsa44-ed25519"
+        ]
+        ++ [
+          "rsa-sha2-512-cert-v01@openssh.com"
+          "rsa-sha2-512"
+          "ecdsa-sha2-nistp384-cert-v01@openssh.com"
+          "ecdsa-sha2-nistp384"
+          "ecdsa-sha2-nistp521-cert-v01@openssh.com"
+          "ecdsa-sha2-nistp521"
+          "rsa-sha2-256-cert-v01@openssh.com"
+          "rsa-sha2-256"
+          "ssh-ed25519-cert-v01@openssh.com"
+          "ssh-ed25519"
+        ]
+      );
+    } // lib.optionalAttrs isPersonal {
+      IdentityAgent = if pkgs.stdenv.isDarwin then
+        ''"${userHome}/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"''
+      else
+        "~/.1password/agent.sock";
+    };
   };
 
   # Let the 1Password SSH agent offer keys from the Personal vault. The private

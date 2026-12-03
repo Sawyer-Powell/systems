@@ -11,13 +11,21 @@
       url = "github:nix-darwin/nix-darwin/master";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-    disko = {
-      url = "github:nix-community/disko";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
     agents = {
       url = "git+ssh://git@github.com/Sawyer-Powell/agents.git";
       flake = false;
+    };
+    antigravity-nix = {
+      url = "github:jacopone/antigravity-nix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    pdf_ocr = {
+      url = "git+ssh://git@github.com/Sawyer-Powell/pdf_ocr.git";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    rex = {
+      url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
+      inputs.nixpkgs.follows = "nixpkgs";
     };
   };
 
@@ -60,21 +68,6 @@
           ];
         }
       ];
-    };
-
-    # Cheap HDD-backed, always-online Syncthing replica. Initial installation
-    # is performed with nixos-anywhere; subsequent changes use nixos-rebuild.
-    nixosConfigurations.syncthing-store = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";
-      specialArgs = { inherit inputs; };
-      modules = [
-        inputs.disko.nixosModules.disko
-        ./hosts/syncthing-store
-      ];
-    };
-    nixosConfigurations.syncthing-store-installer = nixpkgs.lib.nixosSystem {
-      system = "x86_64-linux";
-      modules = [ ./hosts/syncthing-store/installer.nix ];
     };
 
     # ── macOS systems ─────────────────────────────────
