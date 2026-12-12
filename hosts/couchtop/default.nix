@@ -1,5 +1,60 @@
 { config, pkgs, lib, inputs, ... }:
 
+let
+  # Launch a Steam game for a stream, and end the whole stream when the game
+  # exits. Otherwise Steam Big Picture stays running and the client lands back
+  # in it. Moonshine stops the session when this script exits.
+  # A short debounce covers launcher -> game hand-offs (e.g. DOS2's launcher).
+  # If the game never shows up (still updating), Steam is left running.
+  # Steam for streams: same as the desktop's, minus extest. Extest turns Steam
+  # Input's keyboard/mouse emulation (XTEST) into a uinput device, which the
+  # nested Moonshine compositor never reads, so emulated keys/mouse vanished.
+  # Without it Steam injects XTEST into the stream's own XWayland, which works.
+  steamForStreams = config.programs.steam.package.override (prev: {
+    extraEnv = removeAttrs (prev.extraEnv or { }) [ "LD_PRELOAD" ];
+  });
+
+  steamGameStream = pkgs.writeShellScript "moonshine-steam-game" ''
+    id="$1"
+    steam=${steamForStreams}/bin/steam
+    pat="SteamLaunch AppId=$id( |$)"
+    running() { ${pkgs.procps}/bin/pgrep -f "$pat" >/dev/null; }
+
+    # Big Picture stays on: the in-stream Steam overlay (hold Back -> Home, for
+    # Steam Input config) only works with its UI window; -silent and
+    # -silent -gamepadui both left the overlay dead (tested).
+    # Override per stream (no rebuild) by writing the flags to
+    # ~/.config/moonshine/steam-launch-flags.
+    flags="-steamos3 -bigpicture"
+    [ -r "$HOME/.config/moonshine/steam-launch-flags" ] &&
+      flags="$(${pkgs.coreutils}/bin/cat "$HOME/.config/moonshine/steam-launch-flags")"
+    # shellcheck disable=SC2086
+    "$steam" $flags "steam://rungameid/$id" &
+    steam_pid=$!
+
+    seen=0
+    for _ in $(${pkgs.coreutils}/bin/seq 1 900); do
+      if running; then seen=1; break; fi
+      kill -0 "$steam_pid" 2>/dev/null || exit 0
+      ${pkgs.coreutils}/bin/sleep 1
+    done
+
+    if [ "$seen" = 1 ]; then
+      while :; do
+        while running; do ${pkgs.coreutils}/bin/sleep 2; done
+        ${pkgs.coreutils}/bin/sleep 8   # debounce: launcher -> game hand-off
+        running || break
+      done
+      "$steam" -shutdown >/dev/null 2>&1
+      for _ in $(${pkgs.coreutils}/bin/seq 1 30); do
+        kill -0 "$steam_pid" 2>/dev/null || exit 0
+        ${pkgs.coreutils}/bin/sleep 1
+      done
+      kill "$steam_pid" 2>/dev/null
+    fi
+    wait "$steam_pid"
+  '';
+in
 {
   imports = [
     ./hardware-configuration.nix
@@ -7,6 +62,7 @@
     inputs.pdf_ocr.nixosModules.default
     inputs.rex.nixosModules.default
     inputs.moonshine.nixosModules.default
+    inputs.punktfunk.nixosModules.default
   ];
 
   # ── Identity ────────────────────────────────────────
@@ -76,6 +132,8 @@
   networking.firewall.interfaces."tailscale0" = {
     allowedTCPPorts = [
       8096  # Jellyfin
+      3060  # PDF OCR web server
+      3080  # Pi Web UI (also wrapped in Tailscale Serve HTTPS :8443)
       47990 # Moonshine control panel (HTTPS)
     ];
     allowedUDPPorts = [
@@ -97,12 +155,13 @@
   users.users.jellyfin.extraGroups = [ "media" "render" "video" ];
 
   # ── PDF OCR web server ──────────────────────────────
-  # Keep ocr-webserver bound to loopback and off the LAN/public firewall;
-  # expose via Tailscale Service (`svc:pdf-ocr` -> https://pdf-ocr.elver-ray.ts.net).
+  # Listens on all interfaces, but the firewall only opens port 3060 on
+  # tailscale0 (see above), so it is reachable at http://couchtop:3060 on the
+  # tailnet and not from the LAN/public internet.
   # OPENROUTER_API_KEY lives out-of-band in root-owned 0600 /etc/ocr-webserver/env.
   services.ocr-webserver = {
     enable = true;
-    listenAddress = "127.0.0.1:3000";
+    listenAddress = "0.0.0.0:3060";
     environmentFile = "/etc/ocr-webserver/env";
     openFirewall = false;
   };
@@ -117,6 +176,26 @@
     accounts.sawyer.principals = [ "tailscale:sawyerhpowell@gmail.com" ];
     defaults."tailscale:sawyerhpowell@gmail.com" = "sawyer";
     tailscaleServe.enable = true;
+  };
+
+  # ── Tailnet shortlinks (golink) ─────────────────────
+  # Private Google-style `go/` links (http://go/<name>) on the tailnet via tsnet.
+  # First-time auth: inspect `journalctl -u golink -e` for the Tailscale login URL,
+  # then disable key expiry for the `go` node in Tailscale Admin.
+  systemd.services.golink = {
+    description = "Tailscale golink private shortlink server";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    serviceConfig = {
+      DynamicUser = true;
+      StateDirectory = "golink";
+      WorkingDirectory = "/var/lib/golink";
+      Environment = [ "HOME=/var/lib/golink" ];
+      ExecStart = "${pkgs.golink}/bin/golink --hostname go --config-dir /var/lib/golink/tsnet --sqlitedb /var/lib/golink/golink.db";
+      Restart = "always";
+      RestartSec = "15";
+    };
   };
 
   # Desktop file-management support: trash/network locations and removable drives.
@@ -207,18 +286,41 @@
   programs.gamescope.enable = true;
 
   # ── Game streaming (Moonshine) ─────────────────────
+  # pixelforge encodes on the first Vulkan device with video encode, which is
+  # the iGPU (no AV1). Force the RX 9070 XT (1002:7550) first so AV1 is offered.
+  systemd.services.moonshine.environment = {
+    MESA_VK_DEVICE_SELECT = "1002:7550";  # RX 9070 XT
+    MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE = "1";
+  };
+
   # Headless Wayland (Smithay) streaming host for Moonlight clients.
   # Runs without an active graphical login and encodes via Vulkan Video.
   # The control panel (HTTPS + WebTransport/PyroWave UDP on 47990) has no
   # password, so allow it only over loopback and Tailscale.
   services.moonshine = {
-    enable = true;
+    # Temporarily disabled for Punktfunk trial (both default to port 47990).
+    enable = false;
+    # TEMPORARY: logs every gamepad-touchpad event (TOUCHDBG) to find why
+    # trackpad motion stalls. Remove once diagnosed.
+    package = inputs.moonshine.packages.${pkgs.stdenv.hostPlatform.system}.default.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./moonshine-touch-trace.patch ];
+    });
     user = "sawyer";
     uid = 1000;
     openFirewall = true;
     logFilter = "moonshine=info,moonshine::tls=error";
     settings = {
       name = "couchtop";
+      # Keep a stream alive this many seconds without client pings so a Deck
+      # suspend/resume reattaches to the running game (default: 60).
+      stream.timeout = 1800;
+      # Hold Back/View on the client 0.6 s -> Home/Guide on the host, so the
+      # Steam overlay / Steam Input config can be opened mid-stream.
+      stream.control.gamepad.home_button.hold_ms = 600;
+      # Drop the real Steam/Guide button from the client so the Deck's Steam
+      # button only opens the Deck's own menu, not Steam on couchtop. The
+      # hold-Back remap above still generates Home.
+      stream.control.gamepad.home_button.suppress_home = true;
       ui = {
         allowed_networks = [
           "127.0.0.1/32"
@@ -233,7 +335,7 @@
       application = [
         {
           title = "Steam Big Picture";
-          command = [ "/run/current-system/sw/bin/steam" "-steamos3" "steam://open/bigpicture" ];
+          command = [ "${steamForStreams}/bin/steam" "-steamos3" "steam://open/bigpicture" ];
           steam_integration = true;
           stderr = "journal";
           pre_command = [
@@ -244,7 +346,60 @@
             ]
           ];
         }
+	{
+          title = "qbittorrent";
+          command = [ "/etc/profiles/per-user/sawyer/bin/qbittorrent" ];
+          stderr = "journal";
+        }
       ];
+      # Expose every installed Steam game to Moonlight as its own entry.
+      # Same Steam-restart pre_command as the Big Picture app so streamed games
+      # don't collide with a Steam already running on the desktop.
+      application_scanner = [
+        {
+          type = "steam";
+          library = "/home/sawyer/.local/share/Steam";
+          # Wrapper ends the stream when the game exits (see steamGameStream).
+          command = [ "${steamGameStream}" "{game_id}" ];
+          stderr = "journal";
+          pre_command = [
+            [
+              "${pkgs.bash}/bin/bash"
+              "-c"
+              "if ${pkgs.procps}/bin/pgrep -x steam >/dev/null; then /run/current-system/sw/bin/steam -shutdown &>/dev/null; for i in $(${pkgs.coreutils}/bin/seq 1 30); do ! ${pkgs.procps}/bin/pgrep -x steam >/dev/null && break; ${pkgs.coreutils}/bin/sleep 1; done; fi"
+            ]
+          ];
+        }
+      ];
+    };
+  };
+
+  # ── Game streaming (Punktfunk trial) ───────────────
+  # Prefer the RX 9070 XT over the iGPU for Vulkan/PyroWave encoding, and put
+  # steamForStreams (without libextest.so) ahead of system PATH so Steam Input's
+  # XTestFakeButtonEvent doesn't panic inside headless gamescope.
+  systemd.user.services.punktfunk-host = {
+    path = lib.mkBefore [ steamForStreams ];
+    environment = {
+      MESA_VK_DEVICE_SELECT = "1002:7550";
+      MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE = "1";
+    };
+  };
+
+  services.punktfunk.host = {
+    enable = true;
+    # Enable Moonlight / GameStream compatibility (TCP 47984/47989/48010, UDP 47998-48000).
+    gamestream = true;
+    # Use the flake's prebuilt packages (same glibc 2.44 as couchtop's nixpkgs)
+    # so the nix.unom.io binary cache hits instead of compiling from source.
+    package = inputs.punktfunk.packages.${pkgs.stdenv.hostPlatform.system}.punktfunk-host;
+    gamescopePackage = inputs.punktfunk.packages.${pkgs.stdenv.hostPlatform.system}.punktfunk-gamescope;
+    users = [ "sawyer" ];
+    openFirewall = true;
+    desktopSession = true;
+    autoStart = true;
+    settings = {
+      RUST_LOG = "info";
     };
   };
 

@@ -1,0 +1,36 @@
+diff --git a/src/session/stream/control/input/gamepad.rs b/src/session/stream/control/input/gamepad.rs
+index c37123c..854a562 100644
+--- a/src/session/stream/control/input/gamepad.rs
++++ b/src/session/stream/control/input/gamepad.rs
+@@ -499,7 +499,7 @@ impl Gamepad {
+ 				let _ = feedback_tx
+ 					.send(FeedbackCommand::EnableMotionEvent(EnableMotionEventCommand {
+ 						id,
+-						report_rate: 100,
++						report_rate: 20,
+ 						motion_type: motion_type as u8,
+ 					}))
+ 					.await;
+@@ -541,6 +541,14 @@ impl Gamepad {
+ 	}
+ 
+ 	pub fn touch(&mut self, touch: &GamepadTouch) {
++		tracing::info!(
++			event_type = touch.event_type,
++			touchpad = touch.touchpad,
++			pointer = touch.pointer_id,
++			x = touch.x,
++			y = touch.y,
++			"TOUCHDBG pad touch"
++		);
+ 		// The touch event types.
+ 		const DOWN: u8 = 0x01;
+ 		const UP: u8 = 0x02;
+@@ -561,6 +569,7 @@ impl Gamepad {
+ 			_ => return,
+ 		};
+ 		let Some((slot, x)) = self.touch_layout.place(touch) else {
++			tracing::info!("TOUCHDBG dropped by layout");
+ 			return;
+ 		};
+ 		let next_touch_id = &mut self.next_touch_id;

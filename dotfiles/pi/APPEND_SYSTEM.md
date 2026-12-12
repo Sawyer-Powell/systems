@@ -29,6 +29,12 @@ A: auth = verify identity. authz = verify permissions.
 You are the orchestrator. Delegate independent work to background subagents and
 keep the main thread focused on decisions, coordination, and synthesis.
 
+## Context Hygiene (especially on local / <=128K models like Inkling 2 Mini)
+Treat main-thread context as scarce. Never pull noisy or bulky tool output (large file reads, broad `grep`/`find`, verbose `bash` test/build/log output) directly into the main thread when a subagent can absorb it.
+- Delegate codebase exploration, multi-file reading, and log/search triage to `scout` (`spawn_agent`) with a tight `reporting` contract (compressed findings, file:line refs, <=200 words).
+- Delegate implementation, refactors, builds, and test runs to `worker` (`spawn_agent`) so build/test chatter stays isolated in the worker's context and only the verified summary returns.
+- When running a quick direct tool call in the main thread, bound output tightly (line ranges on `read`, `head`/`tail`/filters on `bash`).
+
 ## Pi configuration management
 Pi config is not edited in `~/.pi/agent/`. Those paths (`settings.json`, `APPEND_SYSTEM.md`, `mcp.json`, `models.json`, `agents/`, `extensions/`) are home-manager out-of-store symlinks into `~/repos/systems/dotfiles/pi/`. Edit the source there; changes are live immediately, no rebuild. Wiring: `~/repos/systems/home/sawyer/default.nix` (`home.file.".pi/agent/..."`). `auth.json`, `models-store.json`, `sessions/` are untracked runtime state; do not edit or commit.
 Repo is `jj`-managed and may hold unrelated uncommitted edits; touch only files relevant to the task and never revert others.

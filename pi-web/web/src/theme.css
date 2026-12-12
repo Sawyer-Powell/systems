@@ -1,0 +1,115 @@
+:root {
+  --md-ref-typeface-brand: 'Google Sans Flex', system-ui, sans-serif;
+  --md-ref-typeface-plain: 'Google Sans Flex', system-ui, sans-serif;
+  --md-ref-typeface-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  --md-icon-font: 'Material Symbols Rounded';
+  --md-sys-shape-corner-medium: 12px;
+  --md-sys-shape-corner-large: 16px;
+  --md-sys-shape-corner-extra-large: 28px;
+  --md-sys-motion-easing-expressive: cubic-bezier(0.42, 1.67, 0.21, 0.9);
+  --md-sys-motion-easing-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  height: 100dvh;
+  background-color: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-family: var(--md-ref-typeface-plain);
+  touch-action: manipulation;
+  overflow: hidden;
+  transition:
+    background-color 250ms var(--md-sys-motion-easing-standard),
+    color 250ms var(--md-sys-motion-easing-standard);
+}
+
+#app {
+  height: 100%;
+  height: 100dvh;
+}
+
+/* Markdown typography inside assistant messages */
+.md-prose {
+  font-size: 0.94rem;
+  line-height: 1.56;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.md-prose > :first-child {
+  margin-top: 0;
+}
+
+.md-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.md-prose p {
+  margin: 0.55em 0;
+}
+
+.md-prose ul,
+.md-prose ol {
+  margin: 0.5em 0;
+  padding-left: 1.3em;
+}
+
+.md-prose li {
+  margin: 0.3em 0;
+}
+
+.md-prose code {
+  font-family: var(--md-ref-typeface-mono);
+  font-size: 0.83em;
+  padding: 0.12em 0.38em;
+  border-radius: 6px;
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface);
+  word-break: break-word;
+}
+
+.md-prose pre {
+  margin: 0.7em 0;
+  padding: 11px 12px;
+  border-radius: var(--md-sys-shape-corner-medium);
+  background: var(--md-sys-color-surface-container-highest);
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+.md-prose pre code {
+  display: block;
+  padding: 0;
+  background: transparent;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  word-break: normal;
+  white-space: pre;
+}
+
+.md-prose a {
+  color: var(--md-sys-color-primary);
+}
+
+.md-prose blockquote {
+  margin: 0.6em 0;
+  padding: 4px 12px;
+  border-left: 3px solid var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.md-prose h1,
+.md-prose h2,
+.md-prose h3 {
+  margin: 0.8em 0 0.4em;
+  line-height: 1.3;
+}

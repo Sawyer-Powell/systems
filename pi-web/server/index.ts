@@ -1,0 +1,383 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { nextCronRun } from "../../dotfiles/pi/extensions/scheduler/cron.ts";
+import {
+	createSessionRecord,
+	deleteSession,
+	getSession,
+	listSessions,
+	openAppDb,
+	updateSession,
+	type ScheduleRecord,
+} from "./db.ts";
+import { PushService } from "./push.ts";
+import { SessionManager } from "./rpc.ts";
+import { SchedulerLoop } from "./scheduler.ts";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIST_DIR = process.env.PI_WEB_STATIC_DIR || path.resolve(__dirname, "..", "web", "dist");
+const HOST = process.env.PI_WEB_HOST || "127.0.0.1";
+const PORT = Number(process.env.PI_WEB_PORT || 3080);
+const DEFAULT_CWD = process.env.PI_WEB_DEFAULT_CWD || os.homedir();
+
+const db = openAppDb();
+const push = new PushService(db);
+const sessions = new SessionManager(db, push);
+const scheduler = new SchedulerLoop(db, sessions, push);
+scheduler.start(2000);
+
+const MIME: Record<string, string> = {
+	".html": "text/html; charset=utf-8",
+	".js": "application/javascript; charset=utf-8",
+	".mjs": "application/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".json": "application/json; charset=utf-8",
+	".webmanifest": "application/manifest+json; charset=utf-8",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+	".ico": "image/x-icon",
+	".woff2": "font/woff2",
+};
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+	const data = JSON.stringify(body);
+	res.writeHead(status, {
+		"Content-Type": "application/json; charset=utf-8",
+		"Content-Length": Buffer.byteLength(data),
+		"Cache-Control": "no-store",
+	});
+	res.end(data);
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+	const chunks: Buffer[] = [];
+	let size = 0;
+	for await (const chunk of req) {
+		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+		size += buf.length;
+		if (size > 2 * 1024 * 1024) throw new Error("Request body too large");
+		chunks.push(buf);
+	}
+	if (chunks.length === 0) return {};
+	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function serveStatic(reqPath: string, res: ServerResponse): boolean {
+	if (!fs.existsSync(WEB_DIST_DIR)) return false;
+	const clean = reqPath === "/" ? "/index.html" : reqPath;
+	const resolved = path.resolve(WEB_DIST_DIR, "." + clean);
+	if (!resolved.startsWith(WEB_DIST_DIR)) return false;
+
+	let filePath = resolved;
+	if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+		filePath = path.join(WEB_DIST_DIR, "index.html");
+		if (!fs.existsSync(filePath)) return false;
+	}
+
+	const ext = path.extname(filePath).toLowerCase();
+	const contentType = MIME[ext] || "application/octet-stream";
+	const headers: Record<string, string> = { "Content-Type": contentType };
+	if (path.basename(filePath) === "sw.js") {
+		headers["Cache-Control"] = "no-cache";
+		headers["Service-Worker-Allowed"] = "/";
+	} else if (reqPath.startsWith("/assets/")) {
+		headers["Cache-Control"] = "public, max-age=31536000, immutable";
+	} else {
+		headers["Cache-Control"] = "no-cache";
+	}
+
+	res.writeHead(200, headers);
+	fs.createReadStream(filePath).pipe(res);
+	return true;
+}
+
+async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+	const method = req.method || "GET";
+	const p = url.pathname;
+
+	// Health
+	if (method === "GET" && p === "/api/health") {
+		sendJson(res, 200, { ok: true, subscriptions: push.subscriptionCount(), defaultCwd: DEFAULT_CWD });
+		return;
+	}
+
+	// Sessions list / create
+	if (method === "GET" && p === "/api/sessions") {
+		const rows = listSessions(db).map((s) => ({
+			...s,
+			live: sessions.getOrCreate(s.id).isLive(),
+		}));
+		sendJson(res, 200, { sessions: rows });
+		return;
+	}
+
+	if (method === "POST" && p === "/api/sessions") {
+		const body = await readJsonBody(req);
+		const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : DEFAULT_CWD;
+		const title = typeof body.title === "string" && body.title.trim() ? body.title.trim() : "New chat";
+		const rec = createSessionRecord(db, { title, cwd });
+		sendJson(res, 201, { session: rec });
+		return;
+	}
+
+	// Session-specific routes
+	const sessionMatch = p.match(/^\/api\/sessions\/([^/]+)(?:\/([^/]+))?$/);
+	if (sessionMatch) {
+		const sessionId = decodeURIComponent(sessionMatch[1]);
+		const sub = sessionMatch[2];
+		const rec = getSession(db, sessionId);
+		if (!rec) {
+			sendJson(res, 404, { error: "Session not found" });
+			return;
+		}
+
+		if (!sub && method === "GET") {
+			const rpc = sessions.getOrCreate(sessionId);
+			let messages: unknown[] = [];
+			let state: Record<string, unknown> = {};
+			try {
+				[messages, state] = await Promise.all([rpc.getMessages(), rpc.getState()]);
+			} catch (err) {
+				console.error(`[api] load session ${sessionId} failed:`, err);
+			}
+			sendJson(res, 200, { session: getSession(db, sessionId) || rec, messages, state });
+			return;
+		}
+
+		if (!sub && method === "PATCH") {
+			const body = await readJsonBody(req);
+			if (typeof body.title === "string" && body.title.trim()) {
+				updateSession(db, sessionId, { title: body.title.trim(), updated_at: Date.now() });
+			}
+			sendJson(res, 200, { session: getSession(db, sessionId) });
+			return;
+		}
+
+		if (!sub && method === "DELETE") {
+			sessions.remove(sessionId);
+			deleteSession(db, sessionId);
+			sendJson(res, 200, { ok: true });
+			return;
+		}
+
+		if (sub === "prompt" && method === "POST") {
+			const body = await readJsonBody(req);
+			const message = typeof body.message === "string" ? body.message.trim() : "";
+			if (!message) {
+				sendJson(res, 400, { error: "Message is required" });
+				return;
+			}
+			const streamingBehavior = body.streamingBehavior === "followUp" ? "followUp" : "steer";
+			const rpc = sessions.getOrCreate(sessionId);
+			const data = await rpc.prompt(message, { streamingBehavior });
+			sendJson(res, 200, { ok: true, data });
+			return;
+		}
+
+		if (sub === "abort" && method === "POST") {
+			const rpc = sessions.getOrCreate(sessionId);
+			await rpc.abort();
+			sendJson(res, 200, { ok: true });
+			return;
+		}
+
+		if (sub === "models" && method === "GET") {
+			const rpc = sessions.getOrCreate(sessionId);
+			const models = await rpc.getAvailableModels();
+			sendJson(res, 200, { models });
+			return;
+		}
+
+		if (sub === "model" && method === "POST") {
+			const body = await readJsonBody(req);
+			const provider = String(body.provider || "");
+			const modelId = String(body.modelId || "");
+			if (!provider || !modelId) {
+				sendJson(res, 400, { error: "provider and modelId required" });
+				return;
+			}
+			const rpc = sessions.getOrCreate(sessionId);
+			const data = await rpc.setModel(provider, modelId);
+			sendJson(res, 200, { ok: true, data });
+			return;
+		}
+
+		if (sub === "events" && method === "GET") {
+			res.writeHead(200, {
+				"Content-Type": "text/event-stream; charset=utf-8",
+				"Cache-Control": "no-cache, no-transform",
+				Connection: "keep-alive",
+				"X-Accel-Buffering": "no",
+			});
+			res.write(`data: ${JSON.stringify({ type: "connected", sessionId })}\n\n`);
+
+			const rpc = sessions.getOrCreate(sessionId);
+			const unsub = rpc.subscribe((evt) => {
+				res.write(`data: ${JSON.stringify(evt)}\n\n`);
+			});
+			const heartbeat = setInterval(() => {
+				res.write(": ping\n\n");
+			}, 25000);
+
+			req.on("close", () => {
+				clearInterval(heartbeat);
+				unsub();
+			});
+			return;
+		}
+	}
+
+	// Schedules
+	if (method === "GET" && p === "/api/schedules") {
+		const includeDisabled = url.searchParams.get("all") === "1";
+		const rows = (
+			includeDisabled
+				? db.prepare("SELECT * FROM schedules ORDER BY enabled DESC, next_run_at ASC LIMIT 100").all()
+				: db.prepare("SELECT * FROM schedules WHERE enabled = 1 ORDER BY next_run_at ASC").all()
+		) as unknown as ScheduleRecord[];
+		sendJson(res, 200, { schedules: rows });
+		return;
+	}
+
+	if (method === "POST" && p === "/api/schedules") {
+		const body = await readJsonBody(req);
+		const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+		if (!prompt) {
+			sendJson(res, 400, { error: "prompt is required" });
+			return;
+		}
+		const kind = body.kind === "cron" ? "cron" : "once";
+		const now = Date.now();
+		let nextRunAt: number;
+		let cronExpr: string | null = null;
+
+		if (kind === "cron") {
+			cronExpr = typeof body.cron_expr === "string" ? body.cron_expr.trim() : "";
+			if (!cronExpr) {
+				sendJson(res, 400, { error: "cron_expr is required for cron schedules" });
+				return;
+			}
+			nextRunAt = nextCronRun(cronExpr, now);
+		} else {
+			if (typeof body.run_at === "string" && body.run_at) {
+				nextRunAt = Date.parse(body.run_at);
+			} else if (typeof body.delay_seconds === "number") {
+				nextRunAt = now + Math.max(5, body.delay_seconds) * 1000;
+			} else {
+				sendJson(res, 400, { error: "Provide delay_seconds or run_at" });
+				return;
+			}
+			if (!Number.isFinite(nextRunAt)) {
+				sendJson(res, 400, { error: "Invalid run_at timestamp" });
+				return;
+			}
+		}
+
+		const id = `sch_${crypto.randomBytes(6).toString("hex")}`;
+		const sessionId = typeof body.session_id === "string" && body.session_id ? body.session_id : null;
+		const sessionRec = sessionId ? getSession(db, sessionId) : undefined;
+		const label = (typeof body.label === "string" && body.label.trim() ? body.label.trim() : prompt.slice(0, 48)).trim();
+		const notify = body.notify === false ? 0 : 1;
+
+		db.prepare(
+			`INSERT INTO schedules (id, session_id, session_file, cwd, kind, cron_expr, next_run_at, prompt, label, notify, enabled, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+		).run(
+			id,
+			sessionRec?.id ?? null,
+			sessionRec?.session_file ?? null,
+			sessionRec?.cwd ?? DEFAULT_CWD,
+			kind,
+			cronExpr,
+			nextRunAt,
+			prompt,
+			label,
+			notify,
+			now,
+		);
+
+		const created = db.prepare("SELECT * FROM schedules WHERE id = ?").get(id);
+		sendJson(res, 201, { schedule: created });
+		return;
+	}
+
+	const schedDelete = p.match(/^\/api\/schedules\/([^/]+)$/);
+	if (schedDelete && method === "DELETE") {
+		const id = decodeURIComponent(schedDelete[1]);
+		db.prepare("UPDATE schedules SET enabled = 0 WHERE id = ?").run(id);
+		sendJson(res, 200, { ok: true });
+		return;
+	}
+
+	// Web Push
+	if (method === "GET" && p === "/api/push/vapid-key") {
+		sendJson(res, 200, { publicKey: push.publicKey, subscriptions: push.subscriptionCount() });
+		return;
+	}
+
+	if (method === "POST" && p === "/api/push/subscribe") {
+		const body = await readJsonBody(req);
+		push.saveSubscription(
+			body as { endpoint: string; keys?: { p256dh?: string; auth?: string } },
+			String(req.headers["user-agent"] || ""),
+		);
+		sendJson(res, 200, { ok: true, subscriptions: push.subscriptionCount() });
+		return;
+	}
+
+	if (method === "DELETE" && p === "/api/push/subscribe") {
+		const body = await readJsonBody(req);
+		if (typeof body.endpoint === "string") push.removeSubscription(body.endpoint);
+		sendJson(res, 200, { ok: true, subscriptions: push.subscriptionCount() });
+		return;
+	}
+
+	if (method === "POST" && p === "/api/push/test") {
+		const result = await push.sendToAll({
+			title: "Pi Agent",
+			body: "Push notifications are working on this device!",
+			tag: "pi-test",
+		});
+		sendJson(res, 200, { ok: true, ...result });
+		return;
+	}
+
+	sendJson(res, 404, { error: "Not found" });
+}
+
+const server = http.createServer(async (req, res) => {
+	const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+	try {
+		if (url.pathname.startsWith("/api/")) {
+			await handleApi(req, res, url);
+			return;
+		}
+		if (serveStatic(url.pathname, res)) return;
+		sendJson(res, 404, { error: "Frontend not built yet. Run pnpm build in pi-web/web." });
+	} catch (err) {
+		console.error("[http] error:", err);
+		if (!res.headersSent) {
+			sendJson(res, 500, { error: err instanceof Error ? err.message : "Internal server error" });
+		}
+	}
+});
+
+server.listen(PORT, HOST, () => {
+	console.log(`[pi-web] listening on http://${HOST}:${PORT}`);
+	console.log(`[pi-web] static dir: ${WEB_DIST_DIR}`);
+});
+
+function shutdown() {
+	console.log("[pi-web] shutting down...");
+	scheduler.stop();
+	sessions.shutdownAll();
+	server.close(() => process.exit(0));
+	setTimeout(() => process.exit(0), 4000);
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

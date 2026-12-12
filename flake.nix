@@ -27,10 +27,16 @@
       url = "https://pkgs.superlogical.com/rex/nix/stable.tar.gz";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Daily-updated AI coding agents (includes pi). Deliberately does not follow
+    # our nixpkgs so the numtide binary cache keeps hitting.
+    llm-agents.url = "github:numtide/llm-agents.nix";
     moonshine = {
       url = "github:hgaiser/moonshine";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Deliberately does not follow our nixpkgs so the nix.unom.io binary cache
+    # hits for punktfunk-host, punktfunk-gamescope, punktfunk-web, and scripting.
+    punktfunk.url = "git+https://git.unom.io/unom/punktfunk?ref=nix-stable";
   };
 
   outputs = { self, nixpkgs, home-manager, nix-darwin, ... }@inputs:

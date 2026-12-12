@@ -26,6 +26,7 @@ in
     git
     openssh
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.mont
+    inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.pi
     jjui
     jujutsu
     tuicr
@@ -339,6 +340,51 @@ in
   home.file.".pi/agent/themes" = {
     source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/pi/themes";
     force = true;
+  };
+
+  # Inkling-2 hot/cold proxy on :8090: ie-serve starts on first request,
+  # stops after 15 min idle (0 VRAM while cold).
+  systemd.user.services.inkling-hotcold = lib.mkIf pkgs.stdenv.isLinux {
+    Unit = {
+      Description = "Inkling-2 on-demand proxy (hot/cold ie-serve)";
+      After = [ "graphical-session.target" ];
+    };
+    Service = {
+      ExecStart = "${pkgs.python3}/bin/python3 %h/local-llm/inkling-hotcold/proxy.py";
+      Environment = [
+        "IDLE_S=900"
+        "PATH=${lib.makeBinPath [ pkgs.bash pkgs.coreutils ]}"
+      ];
+      Restart = "on-failure";
+      RestartSec = 5;
+      KillMode = "control-group";
+      TimeoutStopSec = 60;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # Pi Web UI + Scheduler + Web Push daemon on 127.0.0.1:3080
+  # Wrapped over HTTPS via Tailscale Serve (`https://couchtop.elver-ray.ts.net:8443`)
+  # and exposed on the tailnet via `http://go/pi`.
+  systemd.user.services.pi-web = lib.mkIf pkgs.stdenv.isLinux {
+    Unit = {
+      Description = "Pi Web UI, RPC session manager, scheduler, and Web Push daemon";
+      After = [ "network-online.target" ];
+    };
+    Service = {
+      WorkingDirectory = "${userHome}/nixos-config/pi-web";
+      ExecStart = "${pkgs.nodejs_24}/bin/node ${userHome}/nixos-config/pi-web/server/index.ts";
+      Environment = [
+        "PI_WEB_HOST=127.0.0.1"
+        "PI_WEB_PORT=3080"
+        "PI_WEB_PI_BIN=${inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.pi}/bin/pi"
+        "PI_AGENTS_NODE=${pkgs.nodejs_24}/bin/node"
+        "PATH=${lib.makeBinPath [ pkgs.nodejs_24 pkgs.bash pkgs.coreutils pkgs.git pkgs.ripgrep pkgs.fd pkgs.jq pkgs.dtach inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.pi ]}:/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin"
+      ];
+      Restart = "on-failure";
+      RestartSec = 5;
+    };
+    Install.WantedBy = [ "default.target" ];
   };
 
   # Let Home Manager manage itself.

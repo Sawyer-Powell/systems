@@ -3,7 +3,11 @@
 {
   # ── Nixpkgs / Nix ───────────────────────────────────
   nixpkgs.config.allowUnfree = true;
-  nix.settings.experimental-features = [ "nix-command" "flakes" ];
+  nix.settings = {
+    experimental-features = [ "nix-command" "flakes" ];
+    extra-substituters = [ "https://nix.unom.io" ];
+    extra-trusted-public-keys = [ "punktfunk-cache-1:yhOJmHxzg6tzXpxSFzlYn6Pc6r0jHprsWqt8MZC654o=" ];
+  };
   nix.gc = {
     automatic = true;
     dates = "weekly";
@@ -62,6 +66,7 @@
   # ── User ────────────────────────────────────────────
   users.users.sawyer = {
     isNormalUser = true;
+    linger = true;
     extraGroups = [
       "wheel"
       "networkmanager"

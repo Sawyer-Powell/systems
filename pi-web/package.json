@@ -1,0 +1,12 @@
+{
+  "name": "pi-web-server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.ts"
+  },
+  "dependencies": {
+    "web-push": "^3.6.7"
+  }
+}

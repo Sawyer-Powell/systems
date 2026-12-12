@@ -1,6 +1,6 @@
 {
-  "defaultProvider": "anthropic",
-  "defaultModel": "claude-sonnet-5-5",
+  "defaultProvider": "local",
+  "defaultModel": "inkling-2-mini",
   "defaultThinkingLevel": "high",
   "defaultTools": [
     "+codemode"
@@ -9,22 +9,22 @@
   "agents": {
     "models": {
       "fast": {
-        "provider": "openai-codex",
-        "model": "gpt-6-luna",
+        "provider": "local",
+        "model": "inkling-2-mini",
         "thinking": "low"
       },
       "deliberate": {
-        "provider": "openai-codex",
-        "model": "gpt-6.1-sol",
+        "provider": "local",
+        "model": "inkling-2-mini",
         "thinking": "medium"
       }
     },
-
     "maxDepth": 3
   },
   "collapseChangelog": true,
   "theme": "gruvbox-dark",
   "quietStartup": true,
   "httpIdleTimeoutMs": 120000,
-  "lastChangelogVersion": "1.4.0"
+  "lastChangelogVersion": "1.10.0",
+  "tuiMode": "regular"
 }
