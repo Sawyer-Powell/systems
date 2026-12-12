@@ -6,6 +6,7 @@
     ../../nixos.nix
     inputs.pdf_ocr.nixosModules.default
     inputs.rex.nixosModules.default
+    inputs.moonshine.nixosModules.default
   ];
 
   # ── Identity ────────────────────────────────────────
@@ -72,6 +73,16 @@
     openFirewall = true;
   };
 
+  networking.firewall.interfaces."tailscale0" = {
+    allowedTCPPorts = [
+      8096  # Jellyfin
+      47990 # Moonshine control panel (HTTPS)
+    ];
+    allowedUDPPorts = [
+      47990 # Moonshine browser stream (WebTransport / PyroWave)
+    ];
+  };
+
   # ── Media server (Jellyfin) ─────────────────────────
   # Keep Jellyfin off the LAN/public firewall; expose only via Tailscale.
   # After `sudo tailscale up`, optionally run `sudo tailscale serve --bg 8096`
@@ -81,8 +92,6 @@
     openFirewall = false;
     group = "media";
   };
-
-  networking.firewall.interfaces."tailscale0".allowedTCPPorts = [ 8096 ];
 
   users.groups.media = {};
   users.users.jellyfin.extraGroups = [ "media" "render" "video" ];
@@ -197,11 +206,54 @@
   programs.gamemode.enable = true;
   programs.gamescope.enable = true;
 
+  # ── Game streaming (Moonshine) ─────────────────────
+  # Headless Wayland (Smithay) streaming host for Moonlight clients.
+  # Runs without an active graphical login and encodes via Vulkan Video.
+  # The control panel (HTTPS + WebTransport/PyroWave UDP on 47990) has no
+  # password, so allow it only over loopback and Tailscale.
+  services.moonshine = {
+    enable = true;
+    user = "sawyer";
+    uid = 1000;
+    openFirewall = true;
+    logFilter = "moonshine=info,moonshine::tls=error";
+    settings = {
+      name = "couchtop";
+      ui = {
+        allowed_networks = [
+          "127.0.0.1/32"
+          "::1/128"
+          "100.64.0.0/10"
+          "fd7a:115c:a1e0::/48"
+        ];
+        allowed_hosts = [
+          "couchtop.elver-ray.ts.net"
+        ];
+      };
+      application = [
+        {
+          title = "Steam Big Picture";
+          command = [ "/run/current-system/sw/bin/steam" "-steamos3" "steam://open/bigpicture" ];
+          steam_integration = true;
+          stderr = "journal";
+          pre_command = [
+            [
+              "${pkgs.bash}/bin/bash"
+              "-c"
+              "if ${pkgs.procps}/bin/pgrep -x steam >/dev/null; then /run/current-system/sw/bin/steam -shutdown &>/dev/null; for i in $(${pkgs.coreutils}/bin/seq 1 30); do ! ${pkgs.procps}/bin/pgrep -x steam >/dev/null && break; ${pkgs.coreutils}/bin/sleep 1; done; fi"
+            ]
+          ];
+        }
+      ];
+    };
+  };
+
   # ── User host-specific groups ───────────────────────
   users.users.sawyer.extraGroups = [
     "gamemode"
     "i2c"
     "media"
+    "uinput"
   ];
 
   # DDC/CI: let i2c group members talk to monitors.

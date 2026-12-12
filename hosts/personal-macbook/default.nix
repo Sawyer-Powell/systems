@@ -15,6 +15,7 @@
     "firefox"
     "ghostty"
     "gimp"
+    "moonlight"
     "prismlauncher"
     "zed"
   ];
