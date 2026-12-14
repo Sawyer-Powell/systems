@@ -6,6 +6,12 @@ import type { PushService } from "./push.ts";
 
 export type EventListener = (event: Record<string, unknown>) => void;
 
+export interface ImageContent {
+	type: "image";
+	data: string;
+	mimeType: string;
+}
+
 interface PendingRequest {
 	resolve: (data: unknown) => void;
 	reject: (err: Error) => void;
@@ -256,7 +262,7 @@ export class PiRpcSession {
 		});
 	}
 
-	async prompt(message: string, opts?: { streamingBehavior?: "steer" | "followUp"; notifyOnSettle?: boolean }): Promise<unknown> {
+	async prompt(message: string, opts?: { streamingBehavior?: "steer" | "followUp"; notifyOnSettle?: boolean; images?: ImageContent[] }): Promise<unknown> {
 		await this.ensureStarted();
 		if (opts?.notifyOnSettle) this.notifyOnSettle = true;
 
@@ -271,6 +277,9 @@ export class PiRpcSession {
 		}
 
 		const payload: Record<string, unknown> = { type: "prompt", message };
+		if (opts?.images?.length) {
+			payload.images = opts.images;
+		}
 		if (this.isStreaming) {
 			payload.streamingBehavior = opts?.streamingBehavior || "steer";
 		}

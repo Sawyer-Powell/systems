@@ -15,7 +15,7 @@ import {
 	type ScheduleRecord,
 } from "./db.ts";
 import { PushService } from "./push.ts";
-import { SessionManager } from "./rpc.ts";
+import { SessionManager, type ImageContent } from "./rpc.ts";
 import { SchedulerLoop } from "./scheduler.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -53,17 +53,54 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 	res.end(data);
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJsonBody(req: IncomingMessage, maxBytes = 2 * 1024 * 1024): Promise<Record<string, unknown>> {
 	const chunks: Buffer[] = [];
 	let size = 0;
 	for await (const chunk of req) {
 		const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 		size += buf.length;
-		if (size > 2 * 1024 * 1024) throw new Error("Request body too large");
+		if (size > maxBytes) throw new Error("Request body too large");
 		chunks.push(buf);
 	}
 	if (chunks.length === 0) return {};
 	return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+const MAX_IMAGES = 4;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+function validateImages(raw: unknown): { ok: true; images: ImageContent[] } | { ok: false; error: string } {
+	if (raw === undefined || raw === null) return { ok: true, images: [] };
+	if (!Array.isArray(raw)) return { ok: false, error: "images must be an array" };
+	if (raw.length > MAX_IMAGES) return { ok: false, error: `Max ${MAX_IMAGES} images per message` };
+	const images: ImageContent[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object") return { ok: false, error: "Invalid image entry" };
+		const { data, mimeType } = item as { data?: unknown; mimeType?: unknown };
+		if (typeof data !== "string" || !data) return { ok: false, error: "Image data is required" };
+		if (typeof mimeType !== "string" || !ALLOWED_IMAGE_TYPES.has(mimeType)) {
+			return { ok: false, error: `Unsupported image type: ${String(mimeType)}` };
+		}
+		const b64 = data.startsWith("data:") ? data.split(",", 2)[1] : data;
+		if (!b64) return { ok: false, error: "Image data is required" };
+		const buf = Buffer.from(b64, "base64");
+		if (buf.length === 0) return { ok: false, error: "Empty image data" };
+		if (buf.length > MAX_IMAGE_BYTES) return { ok: false, error: "Image too large (max 10 MB)" };
+		const head = buf.subarray(0, 12);
+		const isPng = head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+		const isJpeg = head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+		const isGif = head.subarray(0, 6).toString("ascii") === "GIF87a" || head.subarray(0, 6).toString("ascii") === "GIF89a";
+		const isWebp = head.subarray(0, 4).toString("ascii") === "RIFF" && head.subarray(8, 12).toString("ascii") === "WEBP";
+		const matches =
+			(mimeType === "image/png" && isPng) ||
+			(mimeType === "image/jpeg" && isJpeg) ||
+			(mimeType === "image/gif" && isGif) ||
+			(mimeType === "image/webp" && isWebp);
+		if (!matches) return { ok: false, error: "Image data does not match its declared type" };
+		images.push({ type: "image", data: b64, mimeType });
+	}
+	return { ok: true, images };
 }
 
 function serveStatic(reqPath: string, res: ServerResponse): boolean {
@@ -165,15 +202,20 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 		}
 
 		if (sub === "prompt" && method === "POST") {
-			const body = await readJsonBody(req);
+			const body = await readJsonBody(req, 32 * 1024 * 1024);
 			const message = typeof body.message === "string" ? body.message.trim() : "";
-			if (!message) {
-				sendJson(res, 400, { error: "Message is required" });
+			const imagesResult = validateImages(body.images);
+			if (!imagesResult.ok) {
+				sendJson(res, 400, { error: imagesResult.error });
+				return;
+			}
+			if (!message && imagesResult.images.length === 0) {
+				sendJson(res, 400, { error: "Message or images are required" });
 				return;
 			}
 			const streamingBehavior = body.streamingBehavior === "followUp" ? "followUp" : "steer";
 			const rpc = sessions.getOrCreate(sessionId);
-			const data = await rpc.prompt(message, { streamingBehavior });
+			const data = await rpc.prompt(message, { streamingBehavior, images: imagesResult.images });
 			sendJson(res, 200, { ok: true, data });
 			return;
 		}

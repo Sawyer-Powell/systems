@@ -22,10 +22,10 @@ export const renameSession = (id, title) =>
 export const deleteSession = (id) =>
   request(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
-export const sendPrompt = (id, message, streamingBehavior = 'steer') =>
+export const sendPrompt = (id, message, streamingBehavior = 'steer', images = []) =>
   request(`/api/sessions/${encodeURIComponent(id)}/prompt`, {
     method: 'POST',
-    body: JSON.stringify({ message, streamingBehavior }),
+    body: JSON.stringify({ message, streamingBehavior, images }),
   });
 export const abortSession = (id) =>
   request(`/api/sessions/${encodeURIComponent(id)}/abort`, { method: 'POST' });

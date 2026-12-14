@@ -1,6 +1,5 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import BlobBackdrop from './components/BlobBackdrop.svelte';
   import MessageItem from './components/MessageItem.svelte';
   import SchedulesSheet from './components/SchedulesSheet.svelte';
   import {
@@ -31,6 +30,8 @@
   let isStreaming = $state(false);
   let loadingSession = $state(false);
   let draft = $state('');
+  let attachments = $state([]); // { id, dataUrl, mimeType }
+  let fileInputEl = $state(null);
   let toast = $state('');
   let toastTimer = null;
   let keyboardOpen = $state(false);
@@ -49,6 +50,8 @@
     isStreaming &&
       !(messages.length > 0 && messages[messages.length - 1].role === 'assistant' && messages[messages.length - 1].streaming),
   );
+
+  let isEmpty = $derived(!loadingSession && messages.length === 0);
 
   function showToast(msg) {
     toast = msg;
@@ -70,6 +73,13 @@
       .filter((b) => b && b.type === 'text' && b.text)
       .map((b) => b.text)
       .join('');
+  }
+
+  function extractImages(content) {
+    if (!Array.isArray(content)) return [];
+    return content
+      .filter((b) => b && b.type === 'image' && b.data)
+      .map((b) => `data:${b.mimeType || 'image/png'};base64,${b.data}`);
   }
 
   function extractThinking(content) {
@@ -118,6 +128,7 @@
           id: `hist-${i}`,
           role: 'user',
           text: extractText(m.content),
+          images: extractImages(m.content),
           streaming: false,
         });
       } else if (m.role === 'assistant') {
@@ -195,17 +206,18 @@
         const m = data.message;
         if (m?.role === 'user') {
           const userText = extractText(m.content).trim();
+          const userImages = extractImages(m.content);
           // Deduplicate against our optimistic user message even if a streaming placeholder existed
           const alreadyIdx = messages.findLastIndex(
             (x) => x.role === 'user' && x.optimistic && x.text.trim() === userText,
           );
           if (alreadyIdx !== -1) {
-            messages[alreadyIdx] = { ...messages[alreadyIdx], optimistic: false };
+            messages[alreadyIdx] = { ...messages[alreadyIdx], optimistic: false, images: userImages.length ? userImages : messages[alreadyIdx].images };
             messages = [...messages];
           } else {
             const last = messages[messages.length - 1];
             if (!(last && last.role === 'user' && last.text.trim() === userText)) {
-              messages = [...messages, { id: `u-${Date.now()}`, role: 'user', text: userText, streaming: false }];
+              messages = [...messages, { id: `u-${Date.now()}`, role: 'user', text: userText, images: userImages, streaming: false }];
               scrollToBottom(true);
             }
           }
@@ -367,21 +379,80 @@
     }
   }
 
+  function readFileAsDataURL(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error || new Error('Could not read file'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function handleFiles(fileList) {
+    const files = Array.from(fileList || []).filter((f) => f && f.type && f.type.startsWith('image/'));
+    if (files.length === 0) return;
+    const MAX_IMAGES = 4;
+    const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+    if (attachments.length + files.length > MAX_IMAGES) {
+      showToast(`Max ${MAX_IMAGES} images per message`);
+      files.splice(MAX_IMAGES - attachments.length);
+      if (files.length === 0) return;
+    }
+    for (const file of files) {
+      if (file.size > MAX_IMAGE_BYTES) {
+        showToast('Image too large (max 10 MB)');
+        continue;
+      }
+      try {
+        const dataUrl = await readFileAsDataURL(file);
+        attachments = [
+          ...attachments,
+          { id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, dataUrl, mimeType: file.type || 'image/png' },
+        ];
+      } catch {
+        showToast('Could not read image');
+      }
+    }
+  }
+
+  function handlePaste(e) {
+    const files = e.clipboardData?.files;
+    if (files && files.length > 0) {
+      e.preventDefault();
+      handleFiles(files);
+    }
+  }
+
+  function removeAttachment(id) {
+    attachments = attachments.filter((a) => a.id !== id);
+  }
+
   async function handleSend() {
     const text = draft.trim();
-    if (!text) return;
+    if (!text && attachments.length === 0) return;
     if (!activeSessionId) {
       await handleNewSession();
     }
     const targetId = activeSessionId;
     draft = '';
+    await tick();
     resizeTextarea();
 
-    messages = [...messages, { id: `u-${Date.now()}`, role: 'user', text, streaming: false, optimistic: true }];
+    const images = attachments.map((a) => {
+      const match = a.dataUrl.match(/^data:([^;]+);base64,(.*)$/);
+      return { type: 'image', mimeType: a.mimeType, data: match ? match[2] : '' };
+    }).filter((i) => i.data);
+    const optimisticImages = attachments.map((a) => a.dataUrl);
+    attachments = [];
+
+    messages = [
+      ...messages,
+      { id: `u-${Date.now()}`, role: 'user', text, images: optimisticImages, streaming: false, optimistic: true },
+    ];
     await scrollToBottom(true);
 
     try {
-      await sendPrompt(targetId, text, 'steer');
+      await sendPrompt(targetId, text, 'steer', images);
     } catch (err) {
       showToast(err?.message || 'Failed to send prompt');
     }
@@ -510,8 +581,6 @@
 </script>
 
 <div class="shell" class:keyboard-open={composerTight} style:height={shellHeight}>
-  <BlobBackdrop />
-
   {#if drawerOpen}
     <div class="drawer-scrim" role="presentation" onclick={() => (drawerOpen = false)}></div>
   {/if}
@@ -659,7 +728,8 @@
             <md-circular-progress indeterminate></md-circular-progress>
           </div>
         {:else if messages.length === 0}
-          <div class="welcome-card">
+          <div class="empty-state">
+            <div class="welcome-card">
             <div class="welcome-icon">
               <md-icon>auto_awesome</md-icon>
             </div>
@@ -675,6 +745,10 @@
                 <md-icon>event_repeat</md-icon> List schedules
               </button>
             </div>
+            </div>
+            <div class="empty-composer">
+              {@render composer()}
+            </div>
           </div>
         {:else}
           {#each messages as msg (msg.id)}
@@ -687,44 +761,89 @@
       </div>
     </main>
 
-    <footer class="composer-wrap" class:keyboard-open={composerTight}>
+    {#if !isEmpty}
+      <footer class="composer-wrap" class:keyboard-open={composerTight}>
+        {@render composer()}
+      </footer>
+    {/if}
+
+    {#snippet composer()}
       <div class="composer">
-        <textarea
-          bind:this={textareaEl}
-          bind:value={draft}
-          rows="1"
-          placeholder={isStreaming ? 'Steer the agent...' : 'Message Pi...'}
-          onfocus={() => { inputFocused = true; scrollToBottom(false); }}
-          onblur={() => { inputFocused = false; }}
-          oninput={resizeTextarea}
-          onkeydown={handleKeydown}
-        ></textarea>
+        {#if attachments.length > 0}
+          <div class="attachment-strip">
+            {#each attachments as att (att.id)}
+              <div class="attachment">
+                <img class="attachment-thumb" src={att.dataUrl} alt="" />
+                <button
+                  type="button"
+                  class="attachment-remove"
+                  aria-label="Remove image"
+                  onclick={() => removeAttachment(att.id)}
+                >
+                  <md-icon>close</md-icon>
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
+        <div class="composer-row">
+          <button
+            type="button"
+            class="attach-btn"
+            aria-label="Attach image"
+            title="Attach image"
+            onmousedown={(e) => e.preventDefault()}
+            onclick={() => fileInputEl?.click()}
+          >
+            <md-icon>image</md-icon>
+          </button>
+          <input
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            bind:this={fileInputEl}
+            onchange={(e) => { handleFiles(e.currentTarget.files); e.currentTarget.value = ''; }}
+          />
+          <textarea
+            bind:this={textareaEl}
+            bind:value={draft}
+            rows="1"
+            placeholder={isStreaming ? 'Steer the agent...' : 'Message Pi...'}
+            onfocus={() => { inputFocused = true; scrollToBottom(false); }}
+            onblur={() => { inputFocused = false; }}
+            oninput={resizeTextarea}
+            onpaste={handlePaste}
+            onkeydown={handleKeydown}
+          ></textarea>
 
         {#if isStreaming}
-          <md-filled-tonal-icon-button
+          <button
+            type="button"
+            class="stop-btn"
             aria-label="Stop"
             title="Stop"
-            role="button"
-            tabindex="0"
+            onmousedown={(e) => e.preventDefault()}
             onclick={handleAbort}
-            onkeydown={(e) => e.key === 'Enter' && handleAbort()}
           >
             <md-icon>stop</md-icon>
-          </md-filled-tonal-icon-button>
+          </button>
         {/if}
 
-        <md-filled-icon-button
-          aria-label="Send"
-          role="button"
-          tabindex="0"
-          disabled={!draft.trim()}
-          onclick={handleSend}
-          onkeydown={(e) => e.key === 'Enter' && handleSend()}
-        >
-          <md-icon>arrow_upward</md-icon>
-        </md-filled-icon-button>
+          <button
+            type="button"
+            class="send-btn"
+            aria-label="Send"
+            title="Send"
+            disabled={!draft.trim() && attachments.length === 0}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={handleSend}
+          >
+            <md-icon>arrow_upward</md-icon>
+          </button>
+        </div>
       </div>
-    </footer>
+    {/snippet}
   </div>
 
   {#if schedulesOpen}
@@ -1055,6 +1174,29 @@
     min-height: 100%;
   }
 
+  .empty-state {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 28px;
+    width: 100%;
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 16px 4px 24px;
+  }
+
+  .empty-composer {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+  }
+
+  .empty-composer .composer {
+    max-width: 560px;
+    width: 100%;
+  }
+
   .center-state {
     flex: 1;
     display: grid;
@@ -1062,7 +1204,6 @@
   }
 
   .welcome-card {
-    margin: auto;
     max-width: 460px;
     padding: 28px 24px;
     border-radius: var(--md-sys-shape-corner-extra-large);
@@ -1142,9 +1283,9 @@
     max-width: 820px;
     margin: 0 auto;
     display: flex;
-    align-items: flex-end;
-    gap: 6px;
-    padding: 6px 6px 6px 18px;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 8px 8px 10px;
     border-radius: 28px;
     background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 82%, transparent);
     -webkit-backdrop-filter: blur(22px) saturate(1.4);
@@ -1165,6 +1306,105 @@
       0 10px 32px rgba(0, 0, 0, 0.34),
       0 0 0 1px color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
   }
+
+  .composer-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+  }
+
+  .attachment-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    max-height: 96px;
+    overflow-y: auto;
+    padding: 0 4px;
+  }
+
+  .attachment {
+    position: relative;
+    width: 60px;
+    height: 60px;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--md-sys-color-outline-variant);
+    flex-shrink: 0;
+  }
+
+  .attachment-thumb {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  .attachment-remove {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(0, 0, 0, 0.55);
+    color: #fff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .attachment-remove md-icon { --md-icon-size: 13px; }
+
+  .attach-btn {
+    flex-shrink: 0;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    border: none;
+    background: transparent;
+    color: var(--md-sys-color-on-surface-variant);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+
+  .attach-btn:hover {
+    color: var(--md-sys-color-on-surface);
+    background: var(--md-sys-color-surface-container-highest);
+  }
+
+  .attach-btn md-icon { --md-icon-size: 22px; }
+
+  .send-btn,
+  .stop-btn {
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: none;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: opacity 150ms var(--md-sys-motion-easing-standard);
+  }
+
+  .send-btn {
+    background: var(--md-sys-color-primary);
+    color: var(--md-sys-color-on-primary);
+  }
+
+  .stop-btn {
+    background: var(--md-sys-color-secondary-container);
+    color: var(--md-sys-color-on-secondary-container);
+  }
+
+  .send-btn:disabled { opacity: 0.38; cursor: default; }
+  .send-btn md-icon { --md-icon-size: 24px; }
+  .stop-btn md-icon { --md-icon-size: 22px; }
 
   .composer textarea {
     flex: 1;

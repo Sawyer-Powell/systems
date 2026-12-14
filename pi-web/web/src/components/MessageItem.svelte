@@ -30,7 +30,16 @@
 {#if isUser}
   <div class="row user-row">
     <div class="bubble user-bubble">
-      <div class="user-text">{message.text}</div>
+      {#if message.images && message.images.length > 0}
+        <div class="user-images">
+          {#each message.images as imgSrc, i (i)}
+            <img class="user-image" src={imgSrc} alt="" />
+          {/each}
+        </div>
+      {/if}
+      {#if message.text}
+        <div class="user-text">{message.text}</div>
+      {/if}
     </div>
   </div>
 {:else if !isToolResult}
@@ -168,6 +177,25 @@
     background: var(--md-sys-color-primary-container);
     color: var(--md-sys-color-on-primary-container);
     border-bottom-right-radius: 6px;
+  }
+
+  .user-images {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+
+  .user-images:only-child {
+    margin-bottom: 0;
+  }
+
+  .user-image {
+    max-width: min(72vw, 320px);
+    max-height: 220px;
+    border-radius: 12px;
+    display: block;
+    object-fit: cover;
   }
 
   .user-text {
