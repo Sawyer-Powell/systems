@@ -70,6 +70,11 @@ export class PiRpcSession {
 		return this.listeners.size > 0;
 	}
 
+	/** True while the agent is mid-turn. */
+	get busy(): boolean {
+		return this.isStreaming;
+	}
+
 	isLive(): boolean {
 		return this.proc !== null && !this.proc.killed;
 	}
@@ -363,6 +368,11 @@ export class SessionManager {
 			s.park();
 			this.sessions.delete(id);
 		}
+	}
+
+	anyBusy(): boolean {
+		for (const s of this.sessions.values()) if (s.busy) return true;
+		return false;
 	}
 
 	shutdownAll(): void {

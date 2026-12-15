@@ -17,12 +17,18 @@ import {
 import { PushService } from "./push.ts";
 import { SessionManager, type ImageContent } from "./rpc.ts";
 import { SchedulerLoop } from "./scheduler.ts";
+import { checkRequest, STATIC_SECURITY_HEADERS } from "./security.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST_DIR = process.env.PI_WEB_STATIC_DIR || path.resolve(__dirname, "..", "web", "dist");
 const HOST = process.env.PI_WEB_HOST || "127.0.0.1";
 const PORT = Number(process.env.PI_WEB_PORT || 3080);
 const DEFAULT_CWD = process.env.PI_WEB_DEFAULT_CWD || os.homedir();
+// Extra Host names accepted beyond loopback/tailnet (comma separated, `*.example.com` allowed).
+const ALLOWED_HOSTS = (process.env.PI_WEB_ALLOWED_HOSTS || "").split(",").map((h) => h.trim()).filter(Boolean);
+// On SIGTERM, wait this long for in-flight agent turns to finish before parking sessions.
+const DRAIN_MS = Number(process.env.PI_WEB_DRAIN_MS || 45_000);
+let shuttingDown = false;
 
 const db = openAppDb();
 const push = new PushService(db);
@@ -49,6 +55,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 		"Content-Type": "application/json; charset=utf-8",
 		"Content-Length": Buffer.byteLength(data),
 		"Cache-Control": "no-store",
+		"X-Content-Type-Options": "nosniff",
 	});
 	res.end(data);
 }
@@ -117,7 +124,7 @@ function serveStatic(reqPath: string, res: ServerResponse): boolean {
 
 	const ext = path.extname(filePath).toLowerCase();
 	const contentType = MIME[ext] || "application/octet-stream";
-	const headers: Record<string, string> = { "Content-Type": contentType };
+	const headers: Record<string, string> = { "Content-Type": contentType, ...STATIC_SECURITY_HEADERS };
 	if (path.basename(filePath) === "sw.js") {
 		headers["Cache-Control"] = "no-cache";
 		headers["Service-Worker-Allowed"] = "/";
@@ -224,6 +231,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 			const rpc = sessions.getOrCreate(sessionId);
 			await rpc.abort();
 			sendJson(res, 200, { ok: true });
+			return;
+		}
+
+		if (sub === "clear-queue" && method === "POST") {
+			const rpc = sessions.getOrCreate(sessionId);
+			const data = await rpc.sendCommand({ type: "clear_queue" });
+			sendJson(res, 200, { ok: true, data });
 			return;
 		}
 
@@ -392,9 +406,19 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 }
 
 const server = http.createServer(async (req, res) => {
-	const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+	const url = new URL(req.url || "/", "http://localhost");
 	try {
-		if (url.pathname.startsWith("/api/")) {
+		const isApi = url.pathname.startsWith("/api/");
+		const verdict = checkRequest(req, ALLOWED_HOSTS, isApi);
+		if (!verdict.ok) {
+			sendJson(res, verdict.status, { error: verdict.error });
+			return;
+		}
+		if (shuttingDown && isApi && req.method !== "GET") {
+			sendJson(res, 503, { error: "Server is restarting" });
+			return;
+		}
+		if (isApi) {
 			await handleApi(req, res, url);
 			return;
 		}
@@ -413,12 +437,20 @@ server.listen(PORT, HOST, () => {
 	console.log(`[pi-web] static dir: ${WEB_DIST_DIR}`);
 });
 
-function shutdown() {
+async function shutdown() {
+	if (shuttingDown) return;
+	shuttingDown = true;
 	console.log("[pi-web] shutting down...");
 	scheduler.stop();
+	// Let in-flight agent turns finish (up to DRAIN_MS) instead of killing them mid-run.
+	const deadline = Date.now() + DRAIN_MS;
+	while (sessions.anyBusy() && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 500));
+	}
+	if (sessions.anyBusy()) console.warn("[pi-web] drain timed out; parking busy sessions");
 	sessions.shutdownAll();
-	server.close(() => process.exit(0));
-	setTimeout(() => process.exit(0), 4000);
+	server.close();
+	setTimeout(() => process.exit(0), 500);
 }
 
 process.on("SIGINT", shutdown);
