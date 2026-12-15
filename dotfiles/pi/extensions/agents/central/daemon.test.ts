@@ -69,3 +69,26 @@ test("durable receipts and singleton fencing survive daemon restart", async () =
 		client.close(); await runtime.close(); fs.rmSync(home, { recursive: true, force: true });
 	}
 });
+
+test("failed root handshake leaks no identity and clear live-writer ownership", async () => {
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "agents-bus-"));
+	const runtime = await startDaemon(home);
+	const owner = new RuntimeClient(), intruder = new RuntimeClient(), anonymous = new RuntimeClient();
+	try {
+		await owner.connect(home); await intruder.connect(home); await anonymous.connect(home);
+		const input: AgentInput = { id: "root.conflict", name: "conflict", role: "main", parent: null, objective: "test",
+			profile: { name: "test", modelId: "offline", thinking: "off" }, cwd: home, interactable: true, depth: 0, createdAt: 1 };
+		await owner.request("create", { input });
+		const file = path.join(home, "session.jsonl");
+		await owner.request("hello", { id: input.id, pid: process.pid, sessionFile: file });
+		await assert.rejects(intruder.request("hello", { id: input.id, pid: 1, sessionFile: file }),
+			new RegExp(`Root session already has a live writer \\(pid ${process.pid}\\)`));
+		await assert.rejects(intruder.request("state", { id: input.id, patch: { status: "idle" } }), /May not write another live runner's state/);
+		await assert.rejects(anonymous.request("state", { id: input.id, patch: { status: "idle" } }), /May not write another live runner's state/);
+		await owner.request("state", { id: input.id, patch: { status: "working" } });
+		assert.equal(runtime.database.store.readState(input.id)?.status, "working", "the real owner keeps writing state");
+		assert.equal(runtime.live.get(input.id)?.owner.pid, process.pid);
+	} finally {
+		owner.close(); intruder.close(); anonymous.close(); await runtime.close(); fs.rmSync(home, { recursive: true, force: true });
+	}
+});

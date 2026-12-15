@@ -9,14 +9,14 @@
   "agents": {
     "models": {
       "fast": {
-        "provider": "local",
-        "model": "inkling-2-mini",
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
         "thinking": "low"
       },
       "deliberate": {
-        "provider": "local",
-        "model": "inkling-2-mini",
-        "thinking": "medium"
+        "provider": "openrouter",
+        "model": "deepseek/deepseek-v4.1-flash-1214",
+        "thinking": "high"
       }
     },
     "maxDepth": 3
@@ -26,5 +26,8 @@
   "quietStartup": true,
   "httpIdleTimeoutMs": 120000,
   "lastChangelogVersion": "1.10.0",
-  "tuiMode": "regular"
+  "tuiMode": "regular",
+  "skills": [
+    "/home/sawyer/repos/ytcurate/skills"
+  ]
 }

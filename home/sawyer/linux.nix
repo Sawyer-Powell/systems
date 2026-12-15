@@ -25,7 +25,37 @@ in
 
     pavucontrol
     helvum
+
+    appimage-run # FHS wrapper needed to run AppImages on NixOS
+
+    # VODKA (GTA VI Xbox Series runtime) on Linux
+    umu-launcher # launches vodka.exe through Proton
+    cabextract # extracts the Microsoft shader compiler DLL
+    vulkan-tools
   ];
+
+  # VILauncher (GTA VI mod launcher) ships as an AppImage; run it through
+  # appimage-run since NixOS has no generic dynamic loader.
+  xdg.desktopEntries.vilauncher = {
+    name = "VILauncher";
+    comment = "A community launcher for VIctory-based projects";
+    exec = "appimage-run ${config.home.homeDirectory}/Applications/VILauncher/VILauncher.AppImage";
+    icon = "${config.home.homeDirectory}/Applications/VILauncher/VILauncher.png";
+    categories = [ "Game" ];
+    terminal = false;
+    type = "Application";
+  };
+
+  # GTA VI through VODKA-RDNA (AMD fork) with the tuned wrapper.
+  xdg.desktopEntries.vodka-gta6 = {
+    name = "GTA VI (VODKA)";
+    comment = "Grand Theft Auto VI on the VODKA Xbox Series compatibility layer (AMD/Linux)";
+    exec = "${config.home.homeDirectory}/Applications/VodkaRDNA/play-gta6.sh";
+    icon = "${config.home.homeDirectory}/Applications/VodkaRDNA/icon.png";
+    categories = [ "Game" ];
+    terminal = false;
+    type = "Application";
+  };
 
   # Open folders in Dux Files from browsers, launchers, and other applications.
   xdg.mimeApps = {

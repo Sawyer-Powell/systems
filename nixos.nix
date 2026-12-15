@@ -5,8 +5,14 @@
   nixpkgs.config.allowUnfree = true;
   nix.settings = {
     experimental-features = [ "nix-command" "flakes" ];
-    extra-substituters = [ "https://nix.unom.io" ];
-    extra-trusted-public-keys = [ "punktfunk-cache-1:yhOJmHxzg6tzXpxSFzlYn6Pc6r0jHprsWqt8MZC654o=" ];
+    extra-substituters = [
+      "https://nix.unom.io"
+      "https://biri.cachix.org"
+    ];
+    extra-trusted-public-keys = [
+      "punktfunk-cache-1:yhOJmHxzg6tzXpxSFzlYn6Pc6r0jHprsWqt8MZC654o="
+      "biri.cachix.org-1:/7mkl8JUUmW3uumnU8XfqsAyDrKq0+H/EkS3Mpb8T6k="
+    ];
   };
   nix.gc = {
     automatic = true;

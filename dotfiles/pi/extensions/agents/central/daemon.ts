@@ -279,7 +279,7 @@ export async function startDaemon(home = runtimeHome()) {
 						case "ping": result = { live: live.size, timer: Boolean(timer) }; break;
 						case "create": store.create(a.input); changed(a.input.id); break;
 						case "state": {
-							if (identity && (identity !== a.id || live.get(identity)?.bridge !== socket)) throw new Error("May not write another live runner's state");
+							if (!identity || identity !== a.id || live.get(identity)?.bridge !== socket) throw new Error("May not write another live runner's state");
 							if (a.patch.status && !AGENT_STATUSES.includes(a.patch.status)) throw new Error("Unknown workflow state");
 							if (a.patch.status === "archived" || store.readState(a.id)?.status === "archived") throw new Error("Use explicit archive/restore authority, not a state write");
 							result = store.writeState(a.id, a.patch);
@@ -307,17 +307,20 @@ export async function startDaemon(home = runtimeHome()) {
 							if (a.instruction) accept({ from: "user", to: a.id, kind: "instruction", body: a.instruction, deliver: "context" }); break;
 						}
 						case "hello": {
-							identity = a.id;
 							let l = live.get(a.id); const input = store.readInput(a.id);
 							if (!input) throw new Error("Unknown agent");
 							if (store.readState(a.id)?.status === "archived") throw new Error("Archived session requires explicit restore");
 							if (input.parent && (!l || l.owner.token !== a.token || (l.bridge && l.owner.pid !== a.pid))) throw new Error("Invalid or duplicate session owner");
 							if (!input.parent) {
 								const previous = database.runtime(a.id)?.owner;
-								if ((l && l.owner.pid !== a.pid) || (previous?.pid !== a.pid && alive(previous?.pid))) throw new Error("Root session already has a live writer");
+								if ((l && l.owner.pid !== a.pid) || (previous?.pid !== a.pid && alive(previous?.pid))) {
+									const pid = previous?.pid ?? l?.owner.pid;
+									throw new Error(`Root session already has a live writer${pid ? ` (pid ${pid})` : ""}; quit or kill that process before resuming`);
+								}
 								l = { id: a.id, owner: { token: crypto.randomUUID(), pid: a.pid, settled: true }, settled: true, attachments: new Set(["human-root"]), unknownAttachment: false, parking: false, safeExit: false, wakeAfterExit: false };
 								live.set(a.id, l);
 							}
+							identity = a.id;
 							l!.bridge = socket; l!.settled = true; l!.owner.pid = a.pid; l!.owner.startedAt = processStartTime(a.pid); l!.startupAt = undefined;
 							store.writeState(a.id, { sessionFile: a.sessionFile, ...(!input.parent ? { status: "idle" as const } : {}) });
 							await reconcile(a.id);

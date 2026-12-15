@@ -208,7 +208,7 @@ export function registerRuntime(host: AgentsHost): void {
 			});
 			await connection?.request("hello", { id, token: process.env.PI_AGENTS_OWNER, pid: process.pid,
 				sessionFile: context.sessionManager.getSessionFile() }).catch(error => {
-					host.identity = undefined; context.shutdown(); throw error;
+					id = undefined; host.identity = undefined; context.shutdown(); throw error;
 				});
 		}),
 	);

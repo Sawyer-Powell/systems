@@ -14,6 +14,7 @@ let
     extraEnv = removeAttrs (prev.extraEnv or { }) [ "LD_PRELOAD" ];
   });
 
+
   steamGameStream = pkgs.writeShellScript "moonshine-steam-game" ''
     id="$1"
     steam=${steamForStreams}/bin/steam
@@ -122,6 +123,17 @@ in
     "vm.compaction_proactiveness" = 0;
   };
 
+  # Headroom for heavy decompression (e.g. FitGirl installers) and GTA VI:
+  # compressed zram swap first, backed by a 16 GiB swapfile on the NVMe.
+  zramSwap = {
+    enable = true;
+    algorithm = "zstd";
+    memoryPercent = 25;
+  };
+  swapDevices = [
+    { device = "/swapfile"; size = 16384; }
+  ];
+
   # Tailscale mesh VPN. Authentication remains an explicit one-time
   # `sudo tailscale up` so no reusable auth key is stored in this repository.
   services.tailscale = {
@@ -229,7 +241,10 @@ in
   fonts.packages = [ pkgs.nerd-fonts.jetbrains-mono ];
 
   # ── Niri Wayland compositor + Dux desktop suite ────
+  # Punktfunk hosts niri through biri, the fork that adds virtual outputs, so
+  # each stream gets its own display.
   programs.niri.enable = true;
+  programs.niri.package = inputs.biri.packages.${pkgs.stdenv.hostPlatform.system}.default;
   systemd.user.services.niri.enableDefaultPath = false;
 
   programs.dux-shell.enable = true;
@@ -263,8 +278,15 @@ in
 
   services.displayManager.defaultSession = "niri";
 
-  # Password login lets PAM unlock the user's Secret Service keyring at session start.
-  services.displayManager.autoLogin.enable = false;
+  # Headless streaming needs a niri session without anyone at the machine.
+  # Auto-login starts niri (and punktfunk-host via graphical-session.target) at
+  # boot; lingering is enabled in nixos.nix so the user manager comes up too.
+  # Tradeoff: no password at greetd, so PAM does not unlock the login keyring
+  # automatically at session start.
+  services.displayManager.autoLogin = {
+    enable = true;
+    user = "sawyer";
+  };
 
   # ── Steam + Gaming ─────────────────────────────────
   programs.steam = {
@@ -400,6 +422,8 @@ in
     autoStart = true;
     settings = {
       RUST_LOG = "info";
+      # HDR streaming is too buggy right now; force SDR gamescope sessions.
+      PUNKTFUNK_GAMESCOPE_HDR = false;
     };
   };
 

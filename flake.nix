@@ -37,6 +37,12 @@
     # Deliberately does not follow our nixpkgs so the nix.unom.io binary cache
     # hits for punktfunk-host, punktfunk-gamescope, punktfunk-web, and scripting.
     punktfunk.url = "git+https://git.unom.io/unom/punktfunk?ref=nix-stable";
+    # niri fork with virtual outputs for Punktfunk. Follows our nixpkgs so niri
+    # links the same Mesa/driver stack as the rest of the system.
+    biri = {
+      url = "github:barrulus/biri";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs = { self, nixpkgs, home-manager, nix-darwin, ... }@inputs:

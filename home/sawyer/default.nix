@@ -4,6 +4,10 @@ let
   opSshSignDarwin = pkgs.writeShellScriptBin "op-ssh-sign" ''
     exec /Applications/1Password.app/Contents/MacOS/op-ssh-sign "$@"
   '';
+  sshAgentSocket = if pkgs.stdenv.isDarwin then
+    "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+  else
+    "$HOME/.1password/agent.sock";
 in
 {
   imports = lib.optionals isPersonal [
@@ -95,49 +99,59 @@ in
     PI_AGENTS_NODE = "${pkgs.nodejs_24}/bin/node";
     OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS = "true";
   } // lib.optionalAttrs isPersonal {
-    SSH_AUTH_SOCK = if pkgs.stdenv.isDarwin then
-      "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
-    else
-      "$HOME/.1password/agent.sock";
+    # Preserve an agent forwarded into this session (e.g. from the laptop over
+    # SSH); only fall back to the local 1Password agent when none is present.
+    SSH_AUTH_SOCK = "\${SSH_AUTH_SOCK:-${sshAgentSocket}}";
   };
 
   programs.ssh = {
     enable = true;
     enableDefaultConfig = false;
-    settings."*" = {
-      KexAlgorithms = lib.concatStringsSep "," [
-        "mlkem768x25519-sha256"
-        "sntrup761x25519-sha512"
-        "sntrup761x25519-sha512@openssh.com"
-        "ecdh-sha2-nistp384"
-        "ecdh-sha2-nistp521"
-        "diffie-hellman-group16-sha512"
-        "diffie-hellman-group18-sha512"
-        "curve25519-sha256"
-      ];
-      HostKeyAlgorithms = lib.concatStringsSep "," (
-        lib.optionals pkgs.stdenv.isLinux [
-          "ssh-mldsa44-ed25519-cert"
-          "ssh-mldsa44-ed25519"
-        ]
-        ++ [
-          "rsa-sha2-512-cert-v01@openssh.com"
-          "rsa-sha2-512"
-          "ecdsa-sha2-nistp384-cert-v01@openssh.com"
-          "ecdsa-sha2-nistp384"
-          "ecdsa-sha2-nistp521-cert-v01@openssh.com"
-          "ecdsa-sha2-nistp521"
-          "rsa-sha2-256-cert-v01@openssh.com"
-          "rsa-sha2-256"
-          "ssh-ed25519-cert-v01@openssh.com"
-          "ssh-ed25519"
-        ]
-      );
-    } // lib.optionalAttrs isPersonal {
-      IdentityAgent = if pkgs.stdenv.isDarwin then
-        ''"${userHome}/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"''
-      else
-        "~/.1password/agent.sock";
+    settings = {
+      "*" = {
+        KexAlgorithms = lib.concatStringsSep "," [
+          "mlkem768x25519-sha256"
+          "sntrup761x25519-sha512"
+          "sntrup761x25519-sha512@openssh.com"
+          "ecdh-sha2-nistp384"
+          "ecdh-sha2-nistp521"
+          "diffie-hellman-group16-sha512"
+          "diffie-hellman-group18-sha512"
+          "curve25519-sha256"
+        ];
+        HostKeyAlgorithms = lib.concatStringsSep "," (
+          lib.optionals pkgs.stdenv.isLinux [
+            "ssh-mldsa44-ed25519-cert"
+            "ssh-mldsa44-ed25519"
+          ]
+          ++ [
+            "rsa-sha2-512-cert-v01@openssh.com"
+            "rsa-sha2-512"
+            "ecdsa-sha2-nistp384-cert-v01@openssh.com"
+            "ecdsa-sha2-nistp384"
+            "ecdsa-sha2-nistp521-cert-v01@openssh.com"
+            "ecdsa-sha2-nistp521"
+            "rsa-sha2-256-cert-v01@openssh.com"
+            "rsa-sha2-256"
+            "ssh-ed25519-cert-v01@openssh.com"
+            "ssh-ed25519"
+          ]
+        );
+      } // lib.optionalAttrs isPersonal {
+        IdentityAgent = if pkgs.stdenv.isDarwin then
+          ''"${userHome}/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"''
+        else
+          "~/.1password/agent.sock";
+      };
+    } // lib.optionalAttrs (isPersonal && pkgs.stdenv.isLinux) {
+      # Couchtop must be able to push to GitHub headlessly (without an unlocked
+      # 1Password app or a connected laptop). Use its existing unencrypted
+      # ~/.ssh/id_ed25519 key directly, bypassing the 1Password agent.
+      "github.com" = {
+        IdentityAgent = "none";
+        IdentitiesOnly = true;
+        IdentityFile = "~/.ssh/id_ed25519";
+      };
     };
   };
 
@@ -189,7 +203,7 @@ in
     enable = true;
     initExtra = lib.optionalString isPersonal ''
       # 1Password owns SSH keys and Git SSH signing on personal machines.
-      export SSH_AUTH_SOCK="${if pkgs.stdenv.isDarwin then "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock" else "$HOME/.1password/agent.sock"}"
+      export SSH_AUTH_SOCK="''${SSH_AUTH_SOCK:-${sshAgentSocket}}"
       source "$HOME/.config/shell/secrets.sh"
     '' + ''
       export EDITOR=nvim
@@ -205,7 +219,7 @@ in
     force = true;
     text = lib.optionalString isPersonal ''
       # 1Password owns SSH keys and Git SSH signing on personal machines.
-      export SSH_AUTH_SOCK="${if pkgs.stdenv.isDarwin then "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock" else "$HOME/.1password/agent.sock"}"
+      export SSH_AUTH_SOCK="''${SSH_AUTH_SOCK:-${sshAgentSocket}}"
       source "$HOME/.config/shell/secrets.sh"
     '' + ''
       export EDITOR=nvim
