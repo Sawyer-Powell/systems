@@ -4,8 +4,8 @@
     "openrouter": {
       "models": [
         {
-          "id": "deepseek/deepseek-v4.1-flash-1017",
-          "name": "DeepSeek: DeepSeek V4.1 Flash 1017",
+          "id": "deepseek/deepseek-v4.1-flash-1214",
+          "name": "DeepSeek: DeepSeek V4.1 Flash 1214",
           "api": "openai-completions",
           "baseUrl": "https://openrouter.ai/api/v1",
           "reasoning": true,
@@ -27,6 +27,9 @@
           },
           "contextWindow": 1048576,
           "maxTokens": 393216,
+          "openRouterRouting": {
+            "zdr": true
+          },
           "compat": {
             "supportsDeveloperRole": false,
             "thinkingFormat": "openrouter",

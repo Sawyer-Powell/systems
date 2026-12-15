@@ -374,6 +374,13 @@ in
     Service = {
       WorkingDirectory = "${userHome}/nixos-config/pi-web";
       ExecStart = "${pkgs.nodejs_24}/bin/node ${userHome}/nixos-config/pi-web/server/index.ts";
+      # OPENROUTER_API_KEY and EXA_API_KEY live in user-owned 0600 files (never in
+      # the repo or the store); secrets are read at service start, not at build time.
+      # The exa file is optional ("-" prefix) so a missing file doesn't block startup.
+      EnvironmentFile = [
+        "%h/.config/pi/openrouter-api.env"
+        "-%h/.config/pi/exa-api.env"
+      ];
       Environment = [
         "PI_WEB_HOST=127.0.0.1"
         "PI_WEB_PORT=3080"
@@ -383,6 +390,8 @@ in
       ];
       Restart = "on-failure";
       RestartSec = 5;
+      # Give in-flight agent turns time to drain (PI_WEB_DRAIN_MS, default 45s) before SIGKILL.
+      TimeoutStopSec = 60;
     };
     Install.WantedBy = [ "default.target" ];
   };

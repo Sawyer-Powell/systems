@@ -5,6 +5,7 @@ let
   secrets = {
     EXA_API_KEY = "op://Personal/Exa AI/credential";
     UMANS_API_KEY = "op://Personal/Umans/key";
+    OPENROUTER_API_KEY = "op://Personal/OpenRouter API Key - General Purpose/credential";
   };
 
   secretLines = lib.concatStringsSep "\n"

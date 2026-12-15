@@ -124,6 +124,18 @@ load-user-secrets() {
   [ "$failed" -eq 0 ]
 }
 
+# File-based secrets (user-owned 0600 files), e.g. ~/.config/pi/openrouter-api.env and exa-api.env.
+# Sourced before 1Password loads so a present file works even with the desktop app down.
+for _file_secrets in "${HOME}/.config/pi/openrouter-api.env" "${HOME}/.config/pi/exa-api.env"; do
+  if [ -f "$_file_secrets" ]; then
+    set -a
+    # shellcheck source=/dev/null
+    . "$_file_secrets"
+    set +a
+  fi
+done
+unset _file_secrets
+
 if [ "${LOAD_USER_SECRETS_ON_SHELL:-1}" = "1" ]; then
   load-user-secrets --quiet || true
 fi

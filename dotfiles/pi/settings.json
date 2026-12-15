@@ -1,6 +1,6 @@
 {
-  "defaultProvider": "local",
-  "defaultModel": "inkling-2-mini",
+  "defaultProvider": "openrouter",
+  "defaultModel": "deepseek/deepseek-v4.1-flash-1214",
   "defaultThinkingLevel": "high",
   "defaultTools": [
     "+codemode"
