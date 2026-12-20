@@ -17,10 +17,14 @@ import {
 import { PushService } from "./push.ts";
 import { SessionManager, type ImageContent } from "./rpc.ts";
 import { SchedulerLoop } from "./scheduler.ts";
+import { WebSocketServer } from "ws";
 import { checkRequest, STATIC_SECURITY_HEADERS } from "./security.ts";
+import { handleVoiceConnection, shutdownVoiceCalls } from "./voice.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIST_DIR = process.env.PI_WEB_STATIC_DIR || path.resolve(__dirname, "..", "web", "dist");
+const VOICE_DIR = path.resolve(__dirname, "..", "voice");
+const VOICE_CSP = STATIC_SECURITY_HEADERS["Content-Security-Policy"]!.replace("connect-src 'self'", "connect-src 'self' ws: wss:");
 const HOST = process.env.PI_WEB_HOST || "127.0.0.1";
 const PORT = Number(process.env.PI_WEB_PORT || 3080);
 const DEFAULT_CWD = process.env.PI_WEB_DEFAULT_CWD || os.homedir();
@@ -136,6 +140,38 @@ function serveStatic(reqPath: string, res: ServerResponse): boolean {
 
 	res.writeHead(200, headers);
 	fs.createReadStream(filePath).pipe(res);
+	return true;
+}
+
+const VOICE_MIME: Record<string, string> = {
+	".html": "text/html; charset=utf-8",
+	".js": "application/javascript; charset=utf-8",
+	".css": "text/css; charset=utf-8",
+	".svg": "image/svg+xml",
+	".png": "image/png",
+};
+
+function serveVoiceAsset(pathname: string, res: ServerResponse): boolean {
+	let rel = pathname === "/voice" || pathname === "/voice/" ? "index.html" : pathname.slice("/voice/".length);
+	if (!rel || rel.includes("/") || rel.includes("..") || rel.includes("\\")) return false;
+	let filePath = path.resolve(VOICE_DIR, rel);
+	if (!filePath.startsWith(VOICE_DIR + path.sep)) return false;
+	if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
+		// Support /voice/some/route client-side page loads by returning the app shell.
+		if (rel.includes(".")) return false;
+		rel = "index.html";
+		filePath = path.resolve(VOICE_DIR, rel);
+	}
+	const ext = path.extname(filePath);
+	const body = fs.readFileSync(filePath);
+	res.writeHead(200, {
+		"Content-Type": VOICE_MIME[ext] || "application/octet-stream",
+		"Content-Length": body.byteLength,
+		"Cache-Control": "no-store",
+		...STATIC_SECURITY_HEADERS,
+		"Content-Security-Policy": VOICE_CSP,
+	});
+	res.end(body);
 	return true;
 }
 
@@ -422,6 +458,9 @@ const server = http.createServer(async (req, res) => {
 			await handleApi(req, res, url);
 			return;
 		}
+		if (url.pathname === "/voice" || url.pathname.startsWith("/voice/")) {
+			if (serveVoiceAsset(url.pathname, res)) return;
+		}
 		if (serveStatic(url.pathname, res)) return;
 		sendJson(res, 404, { error: "Frontend not built yet. Run pnpm build in pi-web/web." });
 	} catch (err) {
@@ -430,6 +469,24 @@ const server = http.createServer(async (req, res) => {
 			sendJson(res, 500, { error: err instanceof Error ? err.message : "Internal server error" });
 		}
 	}
+});
+
+const voiceWss = new WebSocketServer({ noServer: true });
+server.on("upgrade", (req, socket, head) => {
+	const url = new URL(req.url || "/", "http://localhost");
+	if (url.pathname !== "/api/voice/ws") {
+		socket.destroy();
+		return;
+	}
+	const verdict = checkRequest(req, ALLOWED_HOSTS, true);
+	if (!verdict.ok) {
+		socket.write(`HTTP/1.1 ${verdict.status} ${verdict.error}\r\nConnection: close\r\n\r\n`);
+		socket.destroy();
+		return;
+	}
+	voiceWss.handleUpgrade(req, socket, head, (ws) => {
+		handleVoiceConnection(ws, { db, sessions, defaultCwd: DEFAULT_CWD });
+	});
 });
 
 server.listen(PORT, HOST, () => {
@@ -442,6 +499,7 @@ async function shutdown() {
 	shuttingDown = true;
 	console.log("[pi-web] shutting down...");
 	scheduler.stop();
+	shutdownVoiceCalls();
 	// Let in-flight agent turns finish (up to DRAIN_MS) instead of killing them mid-run.
 	const deadline = Date.now() + DRAIN_MS;
 	while (sessions.anyBusy() && Date.now() < deadline) {

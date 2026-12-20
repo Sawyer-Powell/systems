@@ -57,6 +57,7 @@ window-rule {
 binds {
     // Core applications
     Mod+T hotkey-overlay-title="Open Terminal: Ghostty" { spawn "@ghostty@"; }
+    Mod+Alt+V hotkey-overlay-title="Pi Voice Assistant" { spawn "@piVoiceToggle@"; }
     Mod+B hotkey-overlay-title="Open Browser: Firefox" { spawn "@firefox@"; }
     Mod+E hotkey-overlay-title="Open File Manager: Dux Files" { spawn "dfiles"; }
 
