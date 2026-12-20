@@ -18,3 +18,7 @@ pi-web/web/dist
 
 # Steam Deck stuff (not nix-managed)
 dotfiles/steamdeck/
+
+# Alloy model check staging and Rust build outputs
+.alloy-check/
+internal/target/

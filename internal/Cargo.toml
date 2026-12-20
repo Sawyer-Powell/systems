@@ -1,0 +1,9 @@
+[package]
+name = "alloy-model-check"
+version = "0.1.0"
+edition = "2021"
+description = "Stage and natively check literate Alloy models and change overlays"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
