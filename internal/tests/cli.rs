@@ -98,6 +98,14 @@ if [ "$1" = "exec" ]; then
   printf 'fake stderr: %s\n' "$*" >&2
   exit "${FAKE_ALLOY_EXIT:-0}"
 fi
+if [ "$1" = "gui" ]; then
+  if [ -n "${FAKE_ALLOY_LOG:-}" ]; then
+    printf '%s|%s\n' "$PWD" "$*" >> "$FAKE_ALLOY_LOG"
+  fi
+  printf 'fake gui stdout: %s\n' "$*"
+  printf 'fake gui stderr: %s\n' "$*" >&2
+  exit "${FAKE_ALLOY_EXIT:-0}"
+fi
 exit 0
 "#,
     );
@@ -111,6 +119,20 @@ fn run_cli(root: &Path, alloy: &Path, envs: &[(&str, &str)]) -> Output {
         .arg("check")
         .arg("--root")
         .arg(root)
+        .env("ALLOY_BIN", alloy);
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    command.output().unwrap()
+}
+
+fn run_gui_cli(root: &Path, alloy: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_alloy-model-check"));
+    command
+        .arg("model")
+        .arg("gui")
+        .args(args)
+        .current_dir(root)
         .env("ALLOY_BIN", alloy);
     for (key, value) in envs {
         command.env(key, value);
@@ -233,6 +255,138 @@ fn fake_alloy_nonzero_exit_relays_output_and_fails_target() {
     assert!(text.contains("fake stderr:"), "{text}");
     assert!(text.contains("core: failed"), "{text}");
     assert!(text.contains("failed targets: core"), "{text}");
+}
+
+#[test]
+fn fake_alloy_gui_records_cwd_and_selected_files_from_staging_root() {
+    let workspace = TempDir::new("gui-workspace");
+    let root = workspace.path();
+    let script_dir = TempDir::new("gui-script");
+    let alloy = fake_alloy(&script_dir);
+    let log = script_dir.path().join("gui.log");
+
+    write_file(
+        root,
+        "alloy/core.md",
+        "```alloy\nmodule alloy/core\nsig A {}\n```\n",
+    );
+    write_file(
+        root,
+        "alloy/nested/keep.md",
+        "```alloy\nmodule alloy/nested/keep\nsig B {}\n```\n",
+    );
+    write_file(
+        root,
+        "openspec/changes/demo/model/core.md",
+        "```alloy\nmodule alloy/core\nsig C {}\n```\n",
+    );
+    write_file(
+        root,
+        "openspec/changes/demo/model/extra.md",
+        "```alloy\nmodule alloy/extra\nsig D {}\n```\n",
+    );
+
+    let log_path = log.to_str().unwrap();
+    let core = run_gui_cli(root, &alloy, &["core"], &[("FAKE_ALLOY_LOG", log_path)]);
+    assert!(core.status.success(), "{}", combined(&core));
+    let core_text = combined(&core);
+    assert!(core_text.contains("fake gui stdout:"), "{core_text}");
+    assert!(core_text.contains("fake gui stderr:"), "{core_text}");
+
+    let mut log_text = fs::read_to_string(&log).unwrap();
+    let canonical_root = root.canonicalize().unwrap();
+    let core_line = format!(
+        "{}|gui alloy/core.md alloy/nested/keep.md",
+        canonical_root.join(".alloy-check/core").display()
+    );
+    assert_eq!(log_text.trim(), core_line);
+
+    let demo = run_gui_cli(root, &alloy, &["demo"], &[("FAKE_ALLOY_LOG", log_path)]);
+    assert!(demo.status.success(), "{}", combined(&demo));
+    log_text = fs::read_to_string(&log).unwrap();
+    let demo_line = format!(
+        "{}|gui alloy/core.md alloy/extra.md",
+        canonical_root.join(".alloy-check/demo").display()
+    );
+    assert_eq!(log_text.trim(), format!("{core_line}\n{demo_line}"));
+
+    fs::remove_file(&log).unwrap();
+    let explicit = run_gui_cli(
+        root,
+        &alloy,
+        &["demo", "extra.md", "nested/keep.md"],
+        &[("FAKE_ALLOY_LOG", log_path)],
+    );
+    assert!(explicit.status.success(), "{}", combined(&explicit));
+    log_text = fs::read_to_string(&log).unwrap();
+    let explicit_line = format!(
+        "{}|gui alloy/extra.md alloy/nested/keep.md",
+        canonical_root.join(".alloy-check/demo").display()
+    );
+    assert_eq!(log_text.trim(), explicit_line);
+}
+
+#[test]
+fn fake_alloy_gui_failure_is_relayed_nonzero() {
+    let workspace = TempDir::new("gui-fail-workspace");
+    let root = workspace.path();
+    let script_dir = TempDir::new("gui-fail-script");
+    let alloy = fake_alloy(&script_dir);
+    write_file(
+        root,
+        "alloy/core.md",
+        "```alloy\nmodule alloy/core\nsig A {}\n```\n",
+    );
+
+    let output = run_gui_cli(root, &alloy, &["core"], &[("FAKE_ALLOY_EXIT", "7")]);
+    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1));
+    let text = combined(&output);
+    assert!(text.contains("fake gui stdout:"), "{text}");
+    assert!(text.contains("fake gui stderr:"), "{text}");
+    assert!(text.contains("model gui failed"), "{text}");
+    assert!(text.contains("Alloy GUI failed"), "{text}");
+    assert!(text.contains("exit status: 7"), "{text}");
+}
+
+#[test]
+fn gui_invalid_target_and_file_fail_with_choices_before_launching() {
+    let workspace = TempDir::new("gui-invalid-workspace");
+    let root = workspace.path();
+    let script_dir = TempDir::new("gui-invalid-script");
+    let alloy = fake_alloy(&script_dir);
+    let log = script_dir.path().join("gui.log");
+    write_file(root, "alloy/core.md", "core\n");
+    write_file(root, "openspec/changes/demo/model/core.md", "overlay\n");
+
+    let bad_target = run_gui_cli(
+        root,
+        &alloy,
+        &["missing"],
+        &[("FAKE_ALLOY_LOG", log.to_str().unwrap())],
+    );
+    assert!(!bad_target.status.success());
+    let text = combined(&bad_target);
+    assert!(text.contains("unknown target 'missing'"), "{text}");
+    assert!(text.contains("valid targets:"), "{text}");
+    assert!(text.contains("core") && text.contains("demo"), "{text}");
+    assert!(!log.exists());
+
+    let bad_file = run_gui_cli(
+        root,
+        &alloy,
+        &["demo", "missing.md"],
+        &[("FAKE_ALLOY_LOG", log.to_str().unwrap())],
+    );
+    assert!(!bad_file.status.success());
+    let text = combined(&bad_file);
+    assert!(
+        text.contains("unknown staged module 'missing.md'"),
+        "{text}"
+    );
+    assert!(text.contains("available staged modules:"), "{text}");
+    assert!(text.contains("alloy/core.md"), "{text}");
+    assert!(!log.exists());
 }
 
 #[test]

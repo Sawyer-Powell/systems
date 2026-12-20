@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
@@ -27,6 +27,13 @@ enum ModelCommand {
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
+    /// Stage a target with write-through symlinks and open its model files in the Alloy GUI
+    Gui {
+        /// Target to open: "core" or an active change id with model files
+        target: String,
+        /// Optional module paths relative to alloy/ (for example: core.md sub/part.md)
+        files: Vec<String>,
+    },
 }
 
 fn main() {
@@ -35,5 +42,12 @@ fn main() {
         Command::Model {
             command: ModelCommand::Check { root },
         } => std::process::exit(alloy_model_check::run_model_check(&root)),
+        Command::Model {
+            command: ModelCommand::Gui { target, files },
+        } => std::process::exit(alloy_model_check::run_model_gui(
+            Path::new("."),
+            &target,
+            &files,
+        )),
     }
 }
