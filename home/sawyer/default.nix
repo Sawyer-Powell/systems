@@ -8,6 +8,7 @@ let
     "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
   else
     "$HOME/.1password/agent.sock";
+
 in
 {
   imports = lib.optionals isPersonal [
@@ -16,6 +17,9 @@ in
 
   home.username = username;
   home.homeDirectory = userHome;
+  # Nixpkgs tracks unstable (27.05) while Home Manager master still reports the
+  # previous stable release; the release-check warning is expected here.
+  home.enableNixpkgsReleaseCheck = false;
 
   # ── Packages shared across Linux/macOS where available ─
   home.packages = with pkgs; [
@@ -30,6 +34,7 @@ in
     git
     openssh
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.mont
+    inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.openspec
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.pi
     jjui
     jujutsu
@@ -331,8 +336,12 @@ in
     force = true;
   };
 
+  # Work MCP servers (Linear, Notion, Datadog, Plenful) only exist on the work
+  # laptop; personal hosts get the shared Exa/Radius config.
   home.file.".pi/agent/mcp.json" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/pi/mcp.json";
+    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/pi/${
+      if isPersonal then "mcp.json" else "mcp.work.json"
+    }";
     force = true;
   };
 

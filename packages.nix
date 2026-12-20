@@ -14,6 +14,9 @@ in
       pkgs = pkgsFor system;
     in
     {
+      # OpenSpec CLI 2.4.1, matching the generated skills vendored in .agents.
+      openspec = import ./custom_packages/openspec.nix { inherit pkgs; };
+
       # Build the pinned mont release from source for every managed platform.
       mont =
         let
