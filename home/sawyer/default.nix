@@ -341,6 +341,11 @@ in
     force = true;
   };
 
+  home.file.".pi/agent/pi-live-voice.json" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/pi/pi-live-voice.json";
+    force = true;
+  };
+
   home.file.".pi/agent/agents" = {
     source = config.lib.file.mkOutOfStoreSymlink "${dotfilesDir}/pi/agents";
     force = true;

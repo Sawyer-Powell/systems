@@ -1,0 +1,6 @@
+{
+  "provider": "openai",
+  "openai": {
+    "model": "codex-live-1.1"
+  }
+}

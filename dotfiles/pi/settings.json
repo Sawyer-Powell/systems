@@ -29,5 +29,8 @@
   "tuiMode": "regular",
   "skills": [
     "/home/sawyer/repos/ytcurate/skills"
+  ],
+  "packages": [
+    "npm:@howaboua/pi-live-voice@0.1.4"
   ]
 }

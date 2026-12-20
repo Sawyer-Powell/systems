@@ -26,6 +26,11 @@
   # ── Networking ──────────────────────────────────────
   networking.networkmanager.enable = true;
 
+  # Run generic Linux binaries such as pi-live-voice's bundled
+  # pi-codex-voice helper (needs libasound for ALSA capture/playback).
+  programs.nix-ld.enable = true;
+  programs.nix-ld.libraries = with pkgs; [ alsa-lib ];
+
   # ── Audio ───────────────────────────────────────────
   services.pipewire = {
     enable = true;
