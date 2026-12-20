@@ -1,0 +1,39 @@
+schema: spec-driven
+skillsScope: project
+
+context: |
+  This repo is Sawyer's NixOS + nix-darwin flake (home-manager + system modules).
+  Version control is Jujutsu (jj); the jj working copy often holds unrelated
+  uncommitted changes - touch only files relevant to the task and never revert
+  others. Do not run `jj git push` or rewrite commits unless the task asks.
+  Dotfiles for apps live under dotfiles/<app>/ and are wired via
+  home/sawyer/default.nix as home-manager out-of-store symlinks; edits there
+  take effect immediately without a rebuild.
+  Pi agent config source is dotfiles/pi/ (not ~/.pi/agent/, which is a symlink).
+  Never edit or commit pi runtime state: auth.json, models-store.json, sessions/.
+  Nix system changes must evaluate (`nix flake check` is slow; prefer
+  `nixos-rebuild build --flake .#<host>` / `darwin-rebuild build --flake .#<host>`
+  or targeted `nix eval` on the changed attribute).
+  Prose and code follow the user's crisp style; specs are concise.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

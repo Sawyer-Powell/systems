@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Minimal Vultr lifecycle helper for disposable NixOS fleet VMs.
+#
+# Usage:
+#   scripts/fleet-up create  [name]
+#   scripts/fleet-up ip      [name]
+#   scripts/fleet-up deploy  [name]
+#   scripts/fleet-up destroy [name]
+#
+# Requires: curl, jq, ssh, nixos-anywhere, and either VULTR_API_KEY or
+# 1Password CLI access to the configured Vultr item.
+set -euo pipefail
+
+API_BASE="https://api.vultr.com/v2"
+VULTR_OP_REF="${VULTR_OP_REF:-op://Personal/scpcoc4hrzc4ugzzilzo5br2h4/Personal Key}"
+OP_BIN="${OP_BIN:-/run/wrappers/bin/op}"
+REGION="${VULTR_REGION:-sjc}"
+PLAN="${VULTR_PLAN:-vc2-1c-2gb}"
+OS_ID="${VULTR_OS_ID:-2625}" # Debian 13 x64; only used as install bootstrap.
+SNAPSHOT_ID="${VULTR_SNAPSHOT_ID:-}" # When set, deploy from this private snapshot instead of OS_ID.
+SSH_KEY_NAME="${VULTR_SSH_KEY_NAME:-couchtop - ed25519}"
+NIXOS_ANYWHERE_BIN="${NIXOS_ANYWHERE_BIN:-nixos-anywhere}"
+
+NAME="${2:-fleet-test}"
+FIREWALL_DESC="${NAME}"
+
+die() { printf 'fleet-up: %s\n' "$*" >&2; exit 1; }
+
+if [[ -z "${VULTR_API_KEY:-}" ]]; then
+  if [[ ! -x "$OP_BIN" ]]; then
+    die "1Password CLI not found at $OP_BIN (set OP_BIN or VULTR_API_KEY)"
+  fi
+  TOKEN="$("$OP_BIN" read "$VULTR_OP_REF")" || die "failed to read Vultr token from 1Password"
+else
+  TOKEN="$VULTR_API_KEY"
+fi
+[[ -n "$TOKEN" ]] || die "empty Vultr API token"
+
+api() {
+  local method="$1" path="$2" data="${3:-}"
+  local args=(-sS -X "$method" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json')
+  if [[ -n "$data" ]]; then
+    args+=(-d "$data")
+  fi
+  curl "${args[@]}" "${API_BASE}${path}"
+}
+
+find_instance() {
+  api GET "/instances?per_page=200" |
+    jq -r --arg name "$NAME" '.instances[]? | select(.label == $name) | .id' |
+    head -n1
+}
+
+find_firewall() {
+  api GET "/firewalls" |
+    jq -r --arg desc "$FIREWALL_DESC" '.firewall_groups[]? | select(.description == $desc) | .id' |
+    head -n1
+}
+
+require_instance() {
+  local id
+  id="$(find_instance)"
+  [[ -n "$id" ]] || die "no instance labelled $NAME (create it first)"
+  printf '%s' "$id"
+}
+
+wait_for_ip() {
+  local id="$1" ip="0.0.0.0" status=""
+  for _ in $(seq 1 60); do
+    local info
+    info="$(api GET "/instances/$id")" || true
+    status="$(printf '%s' "$info" | jq -r '.instance.status // empty' 2>/dev/null || true)"
+    ip="$(printf '%s' "$info" | jq -r '.instance.main_ip // empty' 2>/dev/null || true)"
+    if [[ "$status" == "active" && -n "$ip" && "$ip" != "0.0.0.0" ]]; then
+      printf '%s' "$ip"
+      return 0
+    fi
+    sleep 3
+  done
+  die "instance $id did not become active with an IP (last status=$status ip=$ip)"
+}
+
+cmd_create() {
+  local existing id sshkey
+  existing="$(find_instance)"
+  [[ -z "$existing" ]] || die "instance labelled $NAME already exists ($existing)"
+
+  sshkey="$(api GET '/ssh-keys' | jq -r --arg name "$SSH_KEY_NAME" '.ssh_keys[]? | select(.name == $name) | .id' | head -n1)"
+  [[ -n "$sshkey" ]] || die "SSH key '$SSH_KEY_NAME' not found in Vultr"
+
+  local fwid
+  fwid="$(find_firewall)"
+  if [[ -z "$fwid" ]]; then
+    fwid="$(api POST '/firewalls' "$(jq -cn --arg d "$FIREWALL_DESC" '{description: $d}')" | jq -r '.firewall_group.id // empty')"
+    [[ -n "$fwid" ]] || die "failed to create Vultr firewall group"
+    for rule in \
+      '{"ip_type":"v4","protocol":"tcp","subnet":"0.0.0.0","subnet_size":0,"port":"22","notes":"SSH"}' \
+      '{"ip_type":"v4","protocol":"tcp","subnet":"0.0.0.0","subnet_size":0,"port":"80","notes":"HTTP"}' \
+      '{"ip_type":"v4","protocol":"tcp","subnet":"0.0.0.0","subnet_size":0,"port":"443","notes":"HTTPS"}'; do
+      api POST "/firewalls/$fwid/rules" "$rule" >/dev/null
+    done
+  fi
+
+  local payload resp
+  local source_json
+  if [[ -n "$SNAPSHOT_ID" ]]; then
+    source_json="$(jq -cn --arg id "$SNAPSHOT_ID" '{snapshot_id:$id}')"
+  else
+    source_json="$(jq -cn --argjson id "$OS_ID" '{os_id:$id}')"
+  fi
+  payload="$(jq -cn \
+    --arg region "$REGION" \
+    --arg plan "$PLAN" \
+    --arg sshkey "$sshkey" \
+    --arg name "$NAME" \
+    --arg fwid "$fwid" \
+    --argjson source "$source_json" \
+    '$source + {region:$region, plan:$plan, sshkey_id:[$sshkey], label:$name, hostname:$name, backups:"disabled", firewall_group_id:$fwid, enable_ipv6:false}')"
+  resp="$(api POST '/instances' "$payload")"
+  id="$(printf '%s' "$resp" | jq -r '.instance.id // empty')"
+  [[ -n "$id" ]] || die "instance create failed: $resp"
+
+  printf 'created %s (%s) in %s with plan %s\n' "$NAME" "$id" "$REGION" "$PLAN"
+  local ip
+  ip="$(wait_for_ip "$id")"
+  printf 'ip: %s\n' "$ip"
+}
+
+cmd_ip() {
+  local id ip
+  id="$(require_instance)"
+  ip="$(api GET "/instances/$id" | jq -r '.instance.main_ip // empty')"
+  [[ -n "$ip" ]] || die "instance $id has no IP yet"
+  printf '%s\n' "$ip"
+}
+
+cmd_deploy() {
+  local id ip attr="${FLAKE_ATTR:-$NAME}"
+  id="$(require_instance)"
+  ip="$(api GET "/instances/$id" | jq -r '.instance.main_ip // empty')"
+  [[ -n "$ip" && "$ip" != "0.0.0.0" ]] || die "instance $id has no usable IP"
+
+  "$NIXOS_ANYWHERE_BIN" \
+    --flake ".#$attr" \
+    --target-host "root@$ip" \
+    --ssh-option StrictHostKeyChecking=no \
+    --ssh-option UserKnownHostsFile=/dev/null \
+    --copy-host-keys
+}
+
+cmd_destroy() {
+  local id fwid
+  id="$(find_instance)"
+  if [[ -n "$id" ]]; then
+    api DELETE "/instances/$id" >/dev/null
+    printf 'deleted instance %s (%s)\n' "$NAME" "$id"
+  else
+    printf 'no instance labelled %s\n' "$NAME"
+  fi
+  fwid="$(find_firewall)"
+  if [[ -n "$fwid" ]]; then
+    api DELETE "/firewalls/$fwid" >/dev/null
+    printf 'deleted firewall group %s\n' "$FIREWALL_DESC"
+  fi
+}
+
+case "${1:-}" in
+  create) cmd_create ;;
+  ip) cmd_ip ;;
+  deploy) cmd_deploy ;;
+  destroy) cmd_destroy ;;
+  *)
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    exit 1
+    ;;
+esac

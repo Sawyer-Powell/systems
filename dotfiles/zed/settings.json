@@ -67,9 +67,9 @@
       }
     },
     "default_model": {
-      "effort": "low",
-      "provider": "openai-subscribed",
-      "model": "gpt-6.1-sol",
+      "effort": "high",
+      "provider": "openrouter",
+      "model": "deepseek/deepseek-v4.1-flash-1214",
       "enable_thinking": true
     },
     "favorite_models": [],
@@ -81,6 +81,9 @@
     }
   },
   "agent_servers": {
+    "pi-acp": {
+      "type": "registry"
+    },
     "opencode": {
       "default_config_options": {
         "effort": "medium",

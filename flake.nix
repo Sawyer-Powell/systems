@@ -43,9 +43,13 @@
       url = "github:barrulus/biri";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    disko = {
+      url = "github:nix-community/disko";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { self, nixpkgs, home-manager, nix-darwin, ... }@inputs:
+  outputs = { self, nixpkgs, home-manager, nix-darwin, disko, ... }@inputs:
   let
     systems = [
       "x86_64-linux"
@@ -83,6 +87,28 @@
             ./home/sawyer/linux.nix
           ];
         }
+      ];
+    };
+
+    # Minimal cloud NixOS base installed once with nixos-anywhere + disko.
+    # Snapshots of this host become the private fleet base image.
+    nixosConfigurations.fleet-base = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      specialArgs = { inherit inputs; };
+      modules = [
+        ./hosts/fleet-base
+        disko.nixosModules.disko
+      ];
+    };
+
+    # A disposable cloud VPS target, installed with nixos-anywhere + disko.
+    # Keep it free of desktop assumptions or Home Manager.
+    nixosConfigurations.fleet-test = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      specialArgs = { inherit inputs; };
+      modules = [
+        ./hosts/fleet-test
+        disko.nixosModules.disko
       ];
     };
 
