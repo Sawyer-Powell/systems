@@ -5,7 +5,7 @@
   "defaultTools": [
     "+codemode"
   ],
-  "hideThinkingBlock": false,
+  "hideThinkingBlock": true,
   "agents": {
     "models": {
       "fast": {
