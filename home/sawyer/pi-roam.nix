@@ -56,6 +56,10 @@ in
     source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/bin/rex-discover";
     force = true;
   };
+  home.file.".config/pi/bin/nvimrpc-relay" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/bin/nvimrpc-relay";
+    force = true;
+  };
   home.file.".config/pi/skills/ytcurate" = {
     source = config.lib.file.mkOutOfStoreSymlink "/home/sawyer/repos/ytcurate/skills/ytcurate";
     force = true;
@@ -66,6 +70,10 @@ in
   };
   home.file.".config/pi/plugins/ytcurate" = {
     source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/ytcurate";
+    force = true;
+  };
+  home.file.".config/pi/plugins/nvimrpc" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/nvimrpc";
     force = true;
   };
   home.file.".config/pi/plugins/sign-in-code" = {
@@ -94,6 +102,24 @@ in
       Restart = "on-failure";
       RestartSec = 5;
       TimeoutStopSec = 30;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  systemd.user.services.nvimrpc-relay = {
+    Unit = {
+      Description = "nvimrpc tailnet plain-TCP relay to Pi Roam";
+      After = [ "network-online.target" ];
+      Wants = [ "network-online.target" ];
+    };
+    Service = {
+      ExecStart = "${pkgs.nodejs}/bin/node ${userHome}/nixos-config/pi-roam/bin/nvimrpc-relay";
+      Environment = [
+        "HOME=${userHome}"
+        "PATH=/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin"
+      ];
+      Restart = "on-failure";
+      RestartSec = 5;
     };
     Install.WantedBy = [ "default.target" ];
   };

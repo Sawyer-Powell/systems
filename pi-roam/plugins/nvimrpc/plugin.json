@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "sawyer.nvimrpc",
+	"version": "0.1.0",
+	"title": "nvimrpc",
+	"description": "Let Pi sessions read and edit running Neovim buffers over a WebSocket, with visible agent locks and selection-scoped prompts.",
+	"icon": "edit",
+	"requires": ["pi.harness", "pi.sessions"]
+}

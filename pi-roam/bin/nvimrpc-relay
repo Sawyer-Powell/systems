@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// Plain TCP relay on the tailnet IP: forwards the MacBook's plain ws:// connections to Pi on 127.0.0.1:8799.
+import net from "node:net";
+import { execFileSync } from "node:child_process";
+
+function tailscaleIp() {
+	if (process.env.NVIMRPC_RELAY_HOST) return process.env.NVIMRPC_RELAY_HOST;
+	try {
+		const ip = execFileSync("tailscale", ["ip", "-4"], { encoding: "utf8" }).trim().split("\n")[0];
+		if (ip) return ip;
+	} catch {
+		// fall through to the error below
+	}
+	console.error("nvimrpc-relay: no tailnet IPv4 address from 'tailscale ip -4' (set NVIMRPC_RELAY_HOST to override)");
+	process.exit(1);
+}
+
+const listenHost = tailscaleIp();
+const listenPort = Number(process.env.NVIMRPC_RELAY_PORT || 9443);
+const targetHost = process.env.NVIMRPC_PI_HOST || "127.0.0.1";
+const targetPort = Number(process.env.NVIMRPC_PI_PORT || 8799);
+
+const server = net.createServer((client) => {
+	const upstream = net.connect(targetPort, targetHost);
+	client.pipe(upstream);
+	upstream.pipe(client);
+	const close = () => {
+		client.destroy();
+		upstream.destroy();
+	};
+	client.on("error", close);
+	upstream.on("error", close);
+});
+server.listen(listenPort, listenHost, () => {
+	console.log(`nvimrpc-relay listening on ${listenHost}:${listenPort} -> ${targetHost}:${targetPort}`);
+});
