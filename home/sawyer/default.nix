@@ -1,4 +1,4 @@
-{ config, pkgs, lib, inputs, username, userHome, dotfilesDir, isPersonal, ... }:
+{ config, pkgs, lib, inputs, username, userHome, dotfilesDir, isPersonal, systemConfigName ? "", ... }:
 
 let
   opSshSignDarwin = pkgs.writeShellScriptBin "op-ssh-sign" ''
@@ -90,9 +90,7 @@ in
     opSshSignDarwin
   ] ++ lib.optionals pkgs.stdenv.isLinux [
     gcc
-    gimp
     firefox
-    _1password-gui
   ];
 
   # ── SSH / signing identity ─────────────────────────
@@ -372,7 +370,7 @@ in
 
   # Inkling-2 hot/cold proxy on :8090: ie-serve starts on first request,
   # stops after 15 min idle (0 VRAM while cold).
-  systemd.user.services.inkling-hotcold = lib.mkIf pkgs.stdenv.isLinux {
+  systemd.user.services.inkling-hotcold = lib.mkIf (pkgs.stdenv.isLinux && systemConfigName == "couchtop") {
     Unit = {
       Description = "Inkling-2 on-demand proxy (hot/cold ie-serve)";
       After = [ "graphical-session.target" ];
@@ -394,7 +392,7 @@ in
   # Pi Web UI + Scheduler + Web Push daemon on 127.0.0.1:3080
   # Wrapped over HTTPS via Tailscale Serve (`https://couchtop.elver-ray.ts.net:8443`)
   # and exposed on the tailnet via `http://go/pi`.
-  systemd.user.services.pi-web = lib.mkIf pkgs.stdenv.isLinux {
+  systemd.user.services.pi-web = lib.mkIf (pkgs.stdenv.isLinux && systemConfigName == "couchtop") {
     Unit = {
       Description = "Pi Web UI, RPC session manager, scheduler, and Web Push daemon";
       After = [ "network-online.target" ];

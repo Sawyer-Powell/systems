@@ -47,6 +47,10 @@
       url = "github:nix-community/disko";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    nixos-hardware = {
+      url = "github:NixOS/nixos-hardware";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs = { self, nixpkgs, home-manager, nix-darwin, disko, ... }@inputs:
@@ -60,6 +64,35 @@
     packageOutputs = import ./packages.nix {
       inherit self nixpkgs systems;
     };
+
+    thinkpad = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      specialArgs = { inherit inputs; };
+      modules = [
+        ./hosts/thinkpad
+        disko.nixosModules.disko
+
+        home-manager.nixosModules.home-manager
+        {
+          home-manager.useGlobalPkgs = true;
+          home-manager.useUserPackages = true;
+          home-manager.backupFileExtension = "hm-backup";
+          home-manager.extraSpecialArgs = {
+            inherit inputs;
+            username = "sawyer";
+            userHome = "/home/sawyer";
+            dotfilesDir = "/home/sawyer/nixos-config/dotfiles";
+            isPersonal = true;
+            systemConfigName = "thinkpad";
+          };
+          home-manager.users.sawyer.imports = [
+            ./home/sawyer
+            ./home/sawyer/thinkpad.nix
+          ];
+        }
+      ];
+    };
+
   in
   packageOutputs
   // {
@@ -81,6 +114,7 @@
             userHome = "/home/sawyer";
             dotfilesDir = "/home/sawyer/nixos-config/dotfiles";
             isPersonal = true;
+            systemConfigName = "couchtop";
           };
           home-manager.users.sawyer.imports = [
             ./home/sawyer
@@ -111,6 +145,8 @@
         disko.nixosModules.disko
       ];
     };
+
+    nixosConfigurations.thinkpad = thinkpad;
 
     # ── macOS systems ─────────────────────────────────
     darwinConfigurations.personal-macbook = nix-darwin.lib.darwinSystem {
