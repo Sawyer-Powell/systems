@@ -35,6 +35,7 @@ in
     openssh
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.mont
     inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.openspec
+    just
     inputs.llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.pi
     jjui
     jujutsu
