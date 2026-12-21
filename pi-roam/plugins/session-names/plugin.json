@@ -1,0 +1,11 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "sawyer.session-names",
+	"version": "0.1.0",
+	"title": "Automatic Session Names",
+	"description": "Names each new session once, from its first message, with a short title made by a cheap no-thinking DeepSeek call.",
+	"requires": [
+		"pi.harness",
+		"pi.sessions"
+	]
+}

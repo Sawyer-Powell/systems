@@ -35,6 +35,8 @@ in
         };
     }
     // lib.optionalAttrs (system == "x86_64-linux") {
+      pi-roam = pkgs.callPackage ./custom_packages/pi-roam.nix { };
+
       brightness = pkgs.writeShellApplication {
         name = "brightness";
         runtimeInputs = with pkgs; [ ddcutil gnugrep ];

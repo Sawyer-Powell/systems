@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "sawyer.voice",
+	"version": "0.1.0",
+	"title": "Live Voice",
+	"description": "Go live in a Pi Roam session: speak to Pi and hear its answers.",
+	"requires": ["pi.harness"]
+}

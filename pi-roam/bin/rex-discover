@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# rex-discover: find Rex servers on this device's tailnet and list their sessions.
+set -u
+
+if ! command -v tailscale >/dev/null 2>&1 || ! status="$(tailscale status --json 2>/dev/null)"; then
+  echo "rex-discover: tailscale is not available on this machine" >&2
+  exit 1
+fi
+
+self_dns="$(jq -r '.Self.DNSName // empty' <<<"$status")"
+if [ -z "$self_dns" ]; then
+  echo "rex-discover: cannot tell this device's tailnet" >&2
+  exit 1
+fi
+suffix="${self_dns#*.}"   # e.g. elver-ray.ts.net., so Mullvad exit nodes are skipped
+name="${suffix%.}"
+
+printf 'Scanning tailnet %s for Rex servers...\n' "$name"
+
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+
+count=0
+while IFS=$'\t' read -r dns os online; do
+  [ "$online" = "true" ] || continue
+  [ "$dns" != "$self_dns" ] || continue
+  count=$((count + 1))
+  (
+    host="${dns%.}"
+    if out="$(rex --timeout 4s -S "https://$host" ls --json 2>/dev/null)"; then
+      sessions="$(jq -r '[.sessions[] | "\(.label) (\(.session_id))"] | if length == 0 then "(no sessions)" else join(", ") end' <<<"$out" 2>/dev/null || echo "?")"
+      printf '%s\t%s\t%s\n' "$os" "https://$host" "$sessions" > "$tmpdir/$count"
+    fi
+  ) &
+done < <(jq -r --arg suffix "$suffix" '.Peer[] | select(.Online == true and (.DNSName | endswith($suffix))) | "\(.DNSName)\t\(.OS // "unknown")\t\(.Online)"' <<<"$status")
+
+wait
+
+found=0
+for f in "$tmpdir"/*; do
+  [ -e "$f" ] || continue
+  found=1
+  IFS=$'\t' read -r os url sessions < "$f"
+  printf '%-8s %-40s %s\n' "$os" "$url" "$sessions"
+done
+if [ "$found" = 0 ]; then
+  printf 'No other device on tailnet %s answered as a Rex server.\n' "$name"
+else
+  printf '\nUse one with: rex -S https://<url> ... or add it: rex hosts add LABEL https://<url>\n'
+fi

@@ -44,11 +44,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797369319,
-        "narHash": "sha256-vpldRD5d99iwrsySfDMwe4BpG3n2D/QPZn1JZcjVNLM=",
+        "lastModified": 1797800495,
+        "narHash": "sha256-IgUB6a1Fi1hBTe/NaajbbT6bBF+iuwDyBTso6GpXZqs=",
         "owner": "barrulus",
         "repo": "biri",
-        "rev": "837fc2914314b7c7a243615ea5b5d22e44e4f20e",
+        "rev": "c7084c335440c861014e7803741e38cf8e0698a1",
         "type": "github"
       },
       "original": {

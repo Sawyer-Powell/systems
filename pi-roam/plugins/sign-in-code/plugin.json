@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "sawyer.sign-in-code",
+	"version": "0.1.0",
+	"title": "Sign-in code",
+	"description": "Type a short code on the signed-out screen to sign in: mint a 6-digit code on a signed-in device, enter it on the other."
+}

@@ -145,12 +145,25 @@ in
     allowedTCPPorts = [
       8096  # Jellyfin
       3060  # PDF OCR web server
-      3080  # Pi Web UI (also wrapped in Tailscale Serve HTTPS :8443)
       47990 # Moonshine control panel (HTTPS)
     ];
     allowedUDPPorts = [
       47990 # Moonshine browser stream (WebTransport / PyroWave)
     ];
+  };
+
+  # Pi Roam is loopback-only on 8799; Tailscale Serve publishes it over HTTPS
+  # at :8443 (replacing the old Pi Web proxy on 3080).
+  systemd.services.tailscale-serve-pi-roam = {
+    description = "Tailscale Serve proxy for Pi Roam (HTTPS 8443 -> 127.0.0.1:8799)";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "tailscaled.service" "network-online.target" ];
+    wants = [ "tailscaled.service" "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      ExecStart = "${pkgs.tailscale}/bin/tailscale serve --bg --https=8443 http://127.0.0.1:8799";
+    };
   };
 
   # ── Media server (Jellyfin) ─────────────────────────

@@ -11,10 +11,6 @@ infra/syncthing-store/*.rendered
 infra/syncthing-store/restic.env
 infra/syncthing-store/restic-password
 
-# pi-web build artifacts and dependencies
-pi-web/node_modules
-pi-web/web/node_modules
-pi-web/web/dist
 
 # Steam Deck stuff (not nix-managed)
 dotfiles/steamdeck/

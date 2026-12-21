@@ -1,0 +1,105 @@
+{ config, pkgs, lib, inputs, username, userHome, ... }:
+
+let
+  system = pkgs.stdenv.hostPlatform.system;
+  piRoam = inputs.self.packages.${system}.pi-roam;
+  pi = inputs.llm-agents.packages.${system}.pi;
+
+  # Generates the Pi's mcp.json from the 1Password-backed EXA_API_KEY at
+  # service start (never in the Nix store), then runs the Roam server in the
+  # foreground for systemd. The Exa key rides in the URL query parameter
+  # because this Pi's mcp.json does not support headers/env expansion yet.
+  piRoamStart = pkgs.writeShellScript "pi-roam-start" ''
+    set -eu
+    cfg="$HOME/.config/pi/server/default"
+    mkdir -p "$cfg"
+    tmp="$(mktemp "$cfg/mcp.json.XXXXXX")"
+    chmod 600 "$tmp"
+    if [ -n "''${EXA_API_KEY:-}" ]; then
+      ${pkgs.jq}/bin/jq -n --arg key "$EXA_API_KEY" \
+        '{mcpServers:{exa:{url:("https://mcp.exa.ai/mcp?exaApiKey=" + ($key | @uri))}}}' > "$tmp"
+    else
+      ${pkgs.jq}/bin/jq -n '{mcpServers:{exa:{url:"https://mcp.exa.ai/mcp"}}}' > "$tmp"
+    fi
+    mv "$tmp" "$cfg/mcp.json"
+    exec ${piRoam}/bin/pi-roam server
+  '';
+
+  path = lib.makeBinPath [
+    pkgs.bash
+    pkgs.coreutils
+    pkgs.curl
+    pkgs.dtach
+    pkgs.fd
+    pkgs.git
+    pkgs.jq
+    pkgs.openssh
+    pkgs.ripgrep
+    pkgs.uv
+    pi
+  ];
+in
+{
+  home.packages = [ piRoam ];
+
+  # Pi Roam config (read-only; configured by Nix / dotfiles).
+  home.file.".config/pi/server/default/models.json" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/config/models.json";
+    force = true;
+  };
+  # Global AGENTS.md for Pi's agents (this machine's Rex host `macbook` etc.).
+  home.file.".config/pi/AGENTS.md" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/AGENTS.md";
+    force = true;
+  };
+  home.file.".config/pi/bin/rex-discover" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/bin/rex-discover";
+    force = true;
+  };
+  home.file.".config/pi/skills/ytcurate" = {
+    source = config.lib.file.mkOutOfStoreSymlink "/home/sawyer/repos/ytcurate/skills/ytcurate";
+    force = true;
+  };
+  home.file.".config/pi/plugins/voice" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/voice";
+    force = true;
+  };
+  home.file.".config/pi/plugins/ytcurate" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/ytcurate";
+    force = true;
+  };
+  home.file.".config/pi/plugins/sign-in-code" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/sign-in-code";
+    force = true;
+  };
+
+  systemd.user.services.pi-roam = {
+    Unit = {
+      Description = "Pi Roam server";
+      After = [ "network-online.target" ];
+      Wants = [ "network-online.target" ];
+    };
+    Service = {
+      WorkingDirectory = userHome;
+      ExecStart = "${piRoamStart}";
+      EnvironmentFile = [
+        "%h/.config/pi/openrouter-api.env"
+        "-%h/.config/pi/exa-api.env"
+      ];
+      Environment = [
+        "HOME=${userHome}"
+        "PI_VOICE_PI_BIN=${pi}/bin/pi"
+        "PATH=${path}:/etc/profiles/per-user/${username}/bin:/run/current-system/sw/bin"
+      ];
+      Restart = "on-failure";
+      RestartSec = 5;
+      TimeoutStopSec = 30;
+    };
+    Install.WantedBy = [ "default.target" ];
+  };
+
+  # Retire the old Pi Web service; Roam replaces it.
+  home.activation.stopPiWeb = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    run ${pkgs.systemd}/bin/systemctl --user stop pi-web.service >/dev/null 2>&1 || true
+  '';
+}

@@ -31,6 +31,18 @@
   programs.nix-ld.enable = true;
   programs.nix-ld.libraries = with pkgs; [ alsa-lib ];
 
+  # ── Firefox ─────────────────────────────────────────
+  # Wayland HDR video output (uses compositor color management; biri/niri).
+  # Enterprise policy so every Firefox profile picks it up at startup.
+  environment.etc."firefox/policies/policies.json".text = builtins.toJSON {
+    policies.Preferences = {
+      "gfx.color_management.hdr" = {
+        Value = true;
+        Status = "default";
+      };
+    };
+  };
+
   # ── Audio ───────────────────────────────────────────
   services.pipewire = {
     enable = true;

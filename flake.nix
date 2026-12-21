@@ -119,6 +119,7 @@
           home-manager.users.sawyer.imports = [
             ./home/sawyer
             ./home/sawyer/linux.nix
+            ./home/sawyer/pi-roam.nix
           ];
         }
       ];

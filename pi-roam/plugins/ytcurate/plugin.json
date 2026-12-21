@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "sawyer.ytcurate",
+	"version": "0.1.0",
+	"title": "ytcurate",
+	"description": "Personal YouTube curation tools: queue downloads into Jellyfin, inspect the queue, manage durable preferences and rate videos.",
+	"requires": ["pi.harness"]
+}
