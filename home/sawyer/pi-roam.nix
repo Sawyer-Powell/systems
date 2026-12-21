@@ -80,6 +80,10 @@ in
     source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/sign-in-code";
     force = true;
   };
+  home.file.".config/pi/plugins/ui-pass" = {
+    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/ui-pass";
+    force = true;
+  };
 
   systemd.user.services.pi-roam = {
     Unit = {

@@ -1,43 +1,43 @@
+/* A ghost control in the composer's row, in Elanor's control tokens, not a ringed circle. */
 .button {
 	display: inline-flex;
 	align-items: center;
 	justify-content: center;
-	width: 30px;
-	height: 30px;
+	width: var(--semantic-dimension-size-medium);
+	height: var(--semantic-dimension-size-medium);
 	padding: 0;
-	border-radius: 999px;
-	border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
 	background: transparent;
-	color: inherit;
+	color: var(--semantic-color-icon-secondary);
 	cursor: pointer;
 	flex: 0 0 auto;
-	transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+	transition: background-color var(--semantic-transition-feedback), color var(--semantic-transition-feedback);
 }
 .button svg {
 	display: block;
 }
 .button:hover:not(:disabled) {
-	background: color-mix(in srgb, currentColor 8%, transparent);
-	border-color: color-mix(in srgb, currentColor 32%, transparent);
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	color: var(--semantic-color-icon-primary);
 }
 .button:disabled {
-	opacity: 0.45;
+	opacity: var(--semantic-number-opacity-disabled);
 	cursor: default;
 }
 .button:focus-visible {
-	outline: 2px solid color-mix(in srgb, currentColor 55%, transparent);
-	outline-offset: 2px;
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: var(--semantic-dimension-border-width-focus-ring);
 }
 .live {
-	border-color: color-mix(in srgb, currentColor 45%, transparent);
-	background: color-mix(in srgb, currentColor 12%, transparent);
+	color: var(--semantic-color-icon-information);
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 .live:hover:not(:disabled) {
-	background: color-mix(in srgb, currentColor 22%, transparent);
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 .error:not(.live) {
-	border-color: color-mix(in srgb, currentColor 45%, transparent);
-	border-style: dashed;
+	color: var(--semantic-color-icon-warning);
 }
 .dot {
 	width: 10px;

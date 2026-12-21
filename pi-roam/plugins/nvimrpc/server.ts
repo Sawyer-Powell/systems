@@ -17,7 +17,7 @@ import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { Http, ServerRuntime, type WebSocketHandle } from "@earendil-works/pi-roam/v1/server";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
 import { SessionControl } from "@earendil-works/pi-roam/v1/sessions";
-import { NVIM_SWITCHES, NvimrpcToolsKind } from "./contract.ts";
+import { NVIM_SWITCHES, NvimPrompt, type NvimPromptData, NvimrpcToolsKind } from "./contract.ts";
 import {
 	type AttachResult,
 	type DetachResult,
@@ -180,6 +180,25 @@ function handleReply(conn: Connection, message: Record<string, unknown>): void {
 	else pending.reject(new Error(typeof message.error === "string" ? message.error : "nvimrpc: Neovim request failed"));
 }
 
+/** The structured half of a visual prompt, for the transcript's entry renderer. */
+function promptData(params: { file?: unknown; start?: unknown; end?: unknown; text?: unknown; prompt?: unknown }): NvimPromptData {
+	const file = typeof params.file === "string" ? params.file : "(unknown buffer)";
+	const point = (value: unknown): { readonly line: number; readonly col: number } => {
+		const at = value as { line?: unknown; col?: unknown } | undefined;
+		return {
+			line: typeof at?.line === "number" ? at.line : 0,
+			col: typeof at?.col === "number" ? at.col : 0,
+		};
+	};
+	return {
+		file,
+		start: point(params.start),
+		end: point(params.end),
+		selection: typeof params.text === "string" ? params.text : "",
+		prompt: typeof params.prompt === "string" ? params.prompt : "",
+	};
+}
+
 function promptText(params: { file?: unknown; start?: unknown; end?: unknown; text?: unknown; prompt?: unknown }): string {
 	const file = typeof params.file === "string" ? params.file : "(unknown buffer)";
 	const start = params.start as { line?: number; col?: number } | undefined;
@@ -291,6 +310,7 @@ async function handlePrompt(
 				{
 					text: promptText(params),
 					author: { kind: "plugin", plugin: nvimrpcPlugin.name, name: "Neovim" },
+					entry: { kind: NvimPrompt.kind, data: promptData(params) },
 					requestId: `nvimrpc:${randomUUID()}`,
 					whenBusy: "followUp",
 				},

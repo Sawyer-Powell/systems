@@ -1,0 +1,126 @@
+/* Invisible holder: the plugin only mounts this stylesheet (web.tsx). */
+.style {
+	display: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * Transcript type: 14/20 instead of 16/24, and a measured line for prose.
+ * [data-transcript-markdown] wraps Elanor's Prose root, which derives
+ * --semantic-typography-primary from the prose tokens on itself.
+ * ------------------------------------------------------------------------- */
+[data-transcript-markdown] {
+	--semantic-typography-prose-primary-font-size: var(--semantic-typography-prose-secondary-font-size);
+	--semantic-typography-prose-primary-line-height: var(--semantic-typography-prose-secondary-line-height);
+}
+
+[data-transcript-markdown] :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote) {
+	max-inline-size: min(100%, 68ch);
+}
+
+/* Answer code blocks: outlined on the canvas, not a filled slab. */
+[data-transcript-answer] [data-code-snippet] {
+	background: var(--semantic-color-background-canvas);
+	border: var(--semantic-dimension-border-width-default, 1px) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+}
+
+[data-transcript-answer] [data-code-snippet] pre {
+	padding-block: var(--semantic-dimension-space-padding-medium);
+	padding-inline-start: var(--semantic-dimension-space-padding-large);
+}
+
+/* ---------------------------------------------------------------------------
+ * User messages: 14/20, a quieter surface with a hairline edge, 26rem max,
+ * 8px/12px padding.
+ * ------------------------------------------------------------------------- */
+[data-transcript-user] {
+	--semantic-typography-ui-primary: var(--semantic-typography-ui-primary-font-weight)
+		var(--semantic-typography-ui-secondary-font-size) / var(--semantic-typography-ui-secondary-line-height)
+		var(--semantic-typography-ui-primary-font-family);
+}
+
+[data-transcript-user] > div:first-child {
+	max-inline-size: 26rem;
+	padding-block: var(--semantic-dimension-space-padding-medium);
+	padding-inline: var(--semantic-dimension-space-padding-large);
+	border: var(--semantic-dimension-border-width-default, 1px) solid var(--semantic-color-border-secondary);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-surface);
+}
+
+/* Times were an 88% mix of the secondary text, at 4.3:1 on the bubble at 12px; use the secondary text itself. */
+[data-transcript-answer-foot] time,
+[data-transcript-user] time {
+	color: var(--semantic-color-text-secondary);
+}
+
+/* ---------------------------------------------------------------------------
+ * Scroll-to-end: keep it out of the reading column, in the right gutter.
+ * ------------------------------------------------------------------------- */
+span[data-transcript-to-end] {
+	position: absolute;
+	inset-block-end: calc(var(--semantic-dimension-space-padding-small) + var(--transcript-dock-overlap, 0px));
+	inset-inline-end: max(0px, calc((100% - 52rem) / 2));
+	transform-origin: 100% 100%;
+}
+
+/* ---------------------------------------------------------------------------
+ * Composer: 14/20 prompt and tighter prompt padding.
+ * ------------------------------------------------------------------------- */
+[data-composer] {
+	--composer-prompt-padding: var(--semantic-dimension-space-padding-x-small);
+}
+
+[data-message] {
+	--semantic-typography-ui-primary: var(--semantic-typography-ui-primary-font-weight)
+		var(--semantic-typography-ui-secondary-font-size) / var(--semantic-typography-ui-secondary-line-height)
+		var(--semantic-typography-ui-primary-font-family);
+}
+
+[data-composer-field] {
+	gap: var(--semantic-dimension-space-padding-xx-small);
+}
+
+/* ---------------------------------------------------------------------------
+ * Footer: 12/16 secondary pickers; one line (the figures no longer wrap a
+ * few pixels over the width into a second row).
+ * ------------------------------------------------------------------------- */
+html [data-composer-footer]:has([data-composer-figures]) {
+	flex-wrap: nowrap;
+}
+
+[data-composer-footer] {
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+[data-composer-footer] > div {
+	min-inline-size: 0;
+}
+
+[data-composer-footer] > div:last-child {
+	flex-wrap: nowrap;
+}
+
+[data-composer-footer] :is([data-providers-picker], [data-providers-model-trigger]) {
+	font-size: var(--semantic-typography-ui-tertiary-font-size);
+	line-height: var(--semantic-typography-ui-tertiary-line-height);
+	color: var(--semantic-color-text-secondary);
+}
+
+/* ---------------------------------------------------------------------------
+ * Chrome: smaller window title, breadcrumb and pane tab labels.
+ * ------------------------------------------------------------------------- */
+[data-title-bar-title] h1 {
+	font-size: var(--semantic-typography-ui-primary-font-size);
+	line-height: var(--semantic-typography-ui-primary-line-height);
+}
+
+[data-title-bar-subtitle] {
+	font-size: 0.8125rem;
+	line-height: 1.25rem;
+}
+
+[data-pane-title] {
+	font-size: 0.8125rem;
+	line-height: 1.25rem;
+}

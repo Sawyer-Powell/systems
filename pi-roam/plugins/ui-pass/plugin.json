@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "sawyer.ui-pass",
+	"version": "0.1.0",
+	"title": "UI Pass",
+	"description": "A calmer Pi Roam chat: denser transcript type, measured lines, quieter bubbles and code, and a footer that fits."
+}
