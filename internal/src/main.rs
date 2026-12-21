@@ -24,6 +24,8 @@ enum Command {
 #[derive(Subcommand)]
 enum ModelCommand {
     Check {
+        /// Optional target to check: "core" or an active change id with model files
+        target: Option<String>,
         #[arg(long, default_value = ".")]
         root: PathBuf,
     },
@@ -40,8 +42,8 @@ fn main() {
     let cli = Cli::parse();
     match cli.command {
         Command::Model {
-            command: ModelCommand::Check { root },
-        } => std::process::exit(alloy_model_check::run_model_check(&root)),
+            command: ModelCommand::Check { target, root },
+        } => std::process::exit(alloy_model_check::run_model_check(&root, target.as_deref())),
         Command::Model {
             command: ModelCommand::Gui { target, files },
         } => std::process::exit(alloy_model_check::run_model_gui(

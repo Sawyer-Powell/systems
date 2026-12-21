@@ -113,13 +113,16 @@ exit 0
 }
 
 fn run_cli(root: &Path, alloy: &Path, envs: &[(&str, &str)]) -> Output {
+    run_check_cli(root, alloy, None, envs)
+}
+
+fn run_check_cli(root: &Path, alloy: &Path, target: Option<&str>, envs: &[(&str, &str)]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_alloy-model-check"));
-    command
-        .arg("model")
-        .arg("check")
-        .arg("--root")
-        .arg(root)
-        .env("ALLOY_BIN", alloy);
+    command.arg("model").arg("check");
+    if let Some(target) = target {
+        command.arg(target);
+    }
+    command.arg("--root").arg(root).env("ALLOY_BIN", alloy);
     for (key, value) in envs {
         command.env(key, value);
     }
@@ -235,6 +238,107 @@ fn fake_alloy_runs_every_staged_markdown_file_from_staging_root() {
         assert!(line.contains("exec -f -t text -o "), "{line}");
         assert!(line.contains("/.alloy-output/"), "{line}");
     }
+}
+
+#[test]
+fn fake_alloy_checks_only_selected_change_or_core_target() {
+    let workspace = TempDir::new("selected-workspace");
+    let root = workspace.path();
+    let script_dir = TempDir::new("selected-script");
+    let alloy = fake_alloy(&script_dir);
+    let log = script_dir.path().join("exec.log");
+    let log_path = log.to_str().unwrap();
+
+    write_file(
+        root,
+        "alloy/core.md",
+        "```alloy\nmodule alloy/core\nsig A {}\n```\n",
+    );
+    write_file(
+        root,
+        "alloy/extra.md",
+        "```alloy\nmodule alloy/extra\nsig B {}\n```\n",
+    );
+    write_file(
+        root,
+        "openspec/changes/demo/model/core.md",
+        "```alloy\nmodule alloy/core\nsig C {}\n```\n",
+    );
+    write_file(
+        root,
+        "openspec/changes/demo/model/added.md",
+        "```alloy\nmodule alloy/added\nsig D {}\n```\n",
+    );
+    write_file(
+        root,
+        "openspec/changes/other/model/other.md",
+        "```alloy\nmodule alloy/other\nsig E {}\n```\n",
+    );
+
+    let demo = run_check_cli(root, &alloy, Some("demo"), &[("FAKE_ALLOY_LOG", log_path)]);
+    assert!(demo.status.success(), "{}", combined(&demo));
+    let demo_text = combined(&demo);
+    assert!(demo_text.contains("==> change:demo"), "{demo_text}");
+    assert!(demo_text.contains("change:demo: ok"), "{demo_text}");
+    assert!(!demo_text.contains("==> core"), "{demo_text}");
+    assert!(!demo_text.contains("other"), "{demo_text}");
+
+    let canonical_root = root.canonicalize().unwrap();
+    let demo_prefix = format!("{}|", canonical_root.join(".alloy-check/demo").display());
+    let log_text = fs::read_to_string(&log).unwrap();
+    let demo_lines: Vec<&str> = log_text.lines().collect();
+    assert_eq!(demo_lines.len(), 3, "{log_text}");
+    assert!(demo_lines.iter().all(|line| line.starts_with(&demo_prefix)));
+    assert!(demo_lines.iter().any(|line| line.contains("alloy/core.md")));
+    assert!(demo_lines
+        .iter()
+        .any(|line| line.contains("alloy/extra.md")));
+    assert!(demo_lines
+        .iter()
+        .any(|line| line.contains("alloy/added.md")));
+    assert!(!log_text.contains("other.md"), "{log_text}");
+
+    fs::remove_file(&log).unwrap();
+    let core = run_check_cli(root, &alloy, Some("core"), &[("FAKE_ALLOY_LOG", log_path)]);
+    assert!(core.status.success(), "{}", combined(&core));
+    let core_text = combined(&core);
+    assert!(core_text.contains("==> core"), "{core_text}");
+    assert!(core_text.contains("core: ok"), "{core_text}");
+    assert!(!core_text.contains("change:demo"), "{core_text}");
+    assert!(!core_text.contains("other"), "{core_text}");
+
+    let core_prefix = format!("{}|", canonical_root.join(".alloy-check/core").display());
+    let log_text = fs::read_to_string(&log).unwrap();
+    let core_lines: Vec<&str> = log_text.lines().collect();
+    assert_eq!(core_lines.len(), 2, "{log_text}");
+    assert!(core_lines.iter().all(|line| line.starts_with(&core_prefix)));
+    assert!(!log_text.contains("alloy/added.md"), "{log_text}");
+}
+
+#[test]
+fn fake_alloy_unknown_check_target_fails_listing_valid_targets() {
+    let workspace = TempDir::new("unknown-target-workspace");
+    let root = workspace.path();
+    let script_dir = TempDir::new("unknown-target-script");
+    let alloy = fake_alloy(&script_dir);
+    let log = script_dir.path().join("exec.log");
+
+    write_file(root, "alloy/core.md", "core\n");
+    write_file(root, "openspec/changes/demo/model/core.md", "overlay\n");
+
+    let output = run_check_cli(
+        root,
+        &alloy,
+        Some("missing"),
+        &[("FAKE_ALLOY_LOG", log.to_str().unwrap())],
+    );
+    assert!(!output.status.success());
+    let text = combined(&output);
+    assert!(text.contains("unknown target 'missing'"), "{text}");
+    assert!(text.contains("valid targets:"), "{text}");
+    assert!(text.contains("core") && text.contains("demo"), "{text}");
+    assert!(!text.contains("==> core"), "{text}");
+    assert!(!log.exists());
 }
 
 #[test]

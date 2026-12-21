@@ -441,9 +441,13 @@ pub fn check_target(root: &Path, alloy: &Path, target: &Target) -> Result<(), St
     }
 }
 
-fn try_run_model_check(root: &Path) -> Result<(), String> {
+fn try_run_model_check(root: &Path, target_name: Option<&str>) -> Result<(), String> {
     let root = fs::canonicalize(root)
         .map_err(|err| format!("cannot resolve repository root {}: {err}", root.display()))?;
+    let targets = match target_name {
+        Some(name) => vec![resolve_target(&root, name)?],
+        None => discover_targets(&root)?,
+    };
     let alloy = resolve_alloy_from(
         env::var_os("ALLOY_BIN").as_deref(),
         env::var_os("PATH").as_deref(),
@@ -451,7 +455,7 @@ fn try_run_model_check(root: &Path) -> Result<(), String> {
     verify_alloy_version(&alloy)?;
 
     let mut failed_targets = Vec::new();
-    for target in discover_targets(&root)? {
+    for target in targets {
         let label = target.label();
         println!("==> {label}");
         match check_target(&root, &alloy, &target) {
@@ -470,8 +474,8 @@ fn try_run_model_check(root: &Path) -> Result<(), String> {
     }
 }
 
-pub fn run_model_check(root: &Path) -> i32 {
-    match try_run_model_check(root) {
+pub fn run_model_check(root: &Path, target: Option<&str>) -> i32 {
+    match try_run_model_check(root, target) {
         Ok(()) => 0,
         Err(err) => {
             eprintln!("model check failed: {err}");
