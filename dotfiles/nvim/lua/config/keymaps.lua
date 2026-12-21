@@ -62,3 +62,43 @@ vim.keymap.set({ "n", "x" }, "<leader>na", function()
   vim.cmd("startinsert")
   vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Right>", true, false, true), "n", false)
 end, { desc = "Note to agent" })
+
+-- Markdown fenced code blocks
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "markdown",
+  group = vim.api.nvim_create_augroup("MarkdownCodeBlock", { clear = true }),
+  callback = function(args)
+    local buf = args.buf
+    local function prompt_fence()
+      local lang = vim.trim(vim.fn.input("Code block language (optional): "))
+      return "```" .. lang
+    end
+
+    vim.keymap.set("n", "<leader>cb", function()
+      local opening = prompt_fence()
+      local row = vim.api.nvim_win_get_cursor(0)[1]
+      local current = vim.api.nvim_buf_get_lines(0, row - 1, row, false)[1] or ""
+      if current:match("^%s*$") then
+        vim.api.nvim_buf_set_lines(0, row - 1, row, false, { opening, "", "```" })
+        vim.api.nvim_win_set_cursor(0, { row + 1, 0 })
+      else
+        vim.api.nvim_buf_set_lines(0, row, row, false, { "", opening, "", "```" })
+        vim.api.nvim_win_set_cursor(0, { row + 3, 0 })
+      end
+      vim.cmd("startinsert")
+    end, { buffer = buf, desc = "Insert markdown code block" })
+
+    vim.keymap.set("x", "<leader>cb", function()
+      local start_line = math.min(vim.fn.line("v"), vim.fn.line("."))
+      local end_line = math.max(vim.fn.line("v"), vim.fn.line("."))
+      local selected = vim.api.nvim_buf_get_lines(0, start_line - 1, end_line, false)
+      vim.cmd("normal! \27")
+      local opening = prompt_fence()
+      local block = { opening }
+      vim.list_extend(block, selected)
+      table.insert(block, "```")
+      vim.api.nvim_buf_set_lines(0, start_line - 1, end_line, false, block)
+      vim.api.nvim_win_set_cursor(0, { start_line + 1, 0 })
+    end, { buffer = buf, desc = "Wrap selection in markdown code block" })
+  end,
+})
