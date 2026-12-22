@@ -1,9 +1,0 @@
-{
-	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
-	"name": "sawyer.sandbox",
-	"version": "0.1.0",
-	"title": "Sandbox",
-	"description": "Run local coding tools inside a bubblewrap sandbox confined to the session folder, with no home or network access.",
-	"icon": "lock",
-	"requires": ["pi.harness", "pi.sessions"]
-}

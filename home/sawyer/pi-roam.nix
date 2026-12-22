@@ -25,79 +25,6 @@ let
     exec ${piRoam}/bin/pi-roam server
   '';
 
-  # Runs a bash command inside an unprivileged bubblewrap sandbox confined to
-  # the session folder: read-only system paths, workspace writable, ephemeral
-  # /tmp, cleared environment, no home, and no network.
-  piSandbox = pkgs.writeShellApplication {
-    name = "pi-sandbox";
-    runtimeInputs = [
-      pkgs.bash
-      pkgs.bubblewrap
-      pkgs.coreutils
-    ];
-    text = ''
-      ws=""
-      b64=""
-      while [ "$#" -gt 0 ]; do
-        case "$1" in
-          --workspace)
-            ws="''${2:-}"
-            shift 2
-            ;;
-          --b64)
-            b64="''${2:-}"
-            shift 2
-            ;;
-          *)
-            echo "pi-sandbox: unexpected argument: $1" >&2
-            exit 2
-            ;;
-        esac
-      done
-      if [ -z "$ws" ] || [ ! -d "$ws" ]; then
-        echo "pi-sandbox: missing workspace: $ws" >&2
-        exit 2
-      fi
-      ws="$(realpath -e -- "$ws")"
-      case "$ws" in
-        /home/sawyer | /home/sawyer/*) ;;
-        *)
-          echo "pi-sandbox: workspace outside /home/sawyer: $ws" >&2
-          exit 2
-          ;;
-      esac
-      case "$ws" in
-        /home/sawyer | /home/sawyer/.ssh | /home/sawyer/.ssh/* | /home/sawyer/.config/pi | /home/sawyer/.config/pi/* | /home/sawyer/.pi | /home/sawyer/.pi/* | /home/sawyer/.local/share/pi | /home/sawyer/.local/share/pi/* | /home/sawyer/.gnupg | /home/sawyer/.gnupg/*)
-          echo "pi-sandbox: workspace is a protected directory: $ws" >&2
-          exit 2
-          ;;
-      esac
-      if [ -z "$b64" ]; then
-        echo "pi-sandbox: missing command" >&2
-        exit 2
-      fi
-      cmd="$(printf '%s' "$b64" | base64 -d)"
-      exec bwrap \
-        --unshare-all --die-with-parent --new-session \
-        --ro-bind /nix /nix \
-        --ro-bind /run/current-system /run/current-system \
-        --ro-bind /etc /etc \
-        --ro-bind /bin /bin \
-        --dir /usr/bin \
-        --ro-bind /usr/bin/env /usr/bin/env \
-        --dev /dev \
-        --proc /proc \
-        --tmpfs /tmp \
-        --bind "$ws" "$ws" \
-        --chdir "$ws" \
-        --clearenv \
-        --setenv HOME /tmp \
-        --setenv USER sawyer \
-        --setenv PATH /run/current-system/sw/bin:/etc/profiles/per-user/sawyer/bin \
-        -- /run/current-system/sw/bin/bash -c "$cmd"
-    '';
-  };
-
   path = lib.makeBinPath [
     pkgs.bash
     pkgs.coreutils
@@ -113,7 +40,7 @@ let
   ];
 in
 {
-  home.packages = [ piRoam piSandbox ];
+  home.packages = [ piRoam ];
 
   # Pi Roam config (read-only; configured by Nix / dotfiles).
   home.file.".config/pi/server/default/models.json" = {
@@ -155,10 +82,6 @@ in
   };
   home.file.".config/pi/plugins/ui-pass" = {
     source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/ui-pass";
-    force = true;
-  };
-  home.file.".config/pi/plugins/sandbox" = {
-    source = config.lib.file.mkOutOfStoreSymlink "${userHome}/nixos-config/pi-roam/plugins/sandbox";
     force = true;
   };
 
