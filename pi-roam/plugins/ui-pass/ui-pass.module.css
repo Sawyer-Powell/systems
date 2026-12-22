@@ -10,11 +10,36 @@
  * ------------------------------------------------------------------------- */
 [data-transcript-markdown] {
 	--semantic-typography-prose-primary-font-size: var(--semantic-typography-prose-secondary-font-size);
-	--semantic-typography-prose-primary-line-height: var(--semantic-typography-prose-secondary-line-height);
+	--semantic-typography-prose-primary-line-height: 1.6;
 }
 
 [data-transcript-markdown] :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote) {
-	max-inline-size: min(100%, 68ch);
+	max-inline-size: min(100%, 50ch);
+}
+
+/* Answer headings sat at 21/18px over the 14px body once the prose shrank; bring them down to the chat scale. */
+[data-transcript-markdown] h2 {
+	font-size: 1.125rem;
+	line-height: 1.5rem;
+	font-weight: var(--semantic-typography-heading-app-6-font-weight);
+}
+
+[data-transcript-markdown] h3 {
+	font-size: 1rem;
+	line-height: 1.375rem;
+	font-weight: var(--semantic-typography-heading-app-6-font-weight);
+}
+
+[data-transcript-markdown] h4 {
+	font-size: 0.9375rem;
+	line-height: 1.375rem;
+	font-weight: var(--semantic-typography-heading-app-6-font-weight);
+}
+
+[data-transcript-markdown] :is(h5, h6) {
+	font-size: var(--semantic-typography-ui-secondary-font-size);
+	line-height: 1.4;
+	font-weight: var(--semantic-typography-heading-app-6-font-weight);
 }
 
 /* Answer code blocks: outlined on the canvas, not a filled slab. */
@@ -35,7 +60,7 @@
  * ------------------------------------------------------------------------- */
 [data-transcript-user] {
 	--semantic-typography-ui-primary: var(--semantic-typography-ui-primary-font-weight)
-		var(--semantic-typography-ui-secondary-font-size) / var(--semantic-typography-ui-secondary-line-height)
+		var(--semantic-typography-ui-secondary-font-size) / 1.55
 		var(--semantic-typography-ui-primary-font-family);
 }
 
@@ -73,7 +98,7 @@ span[data-transcript-to-end] {
 
 [data-message] {
 	--semantic-typography-ui-primary: var(--semantic-typography-ui-primary-font-weight)
-		var(--semantic-typography-ui-secondary-font-size) / var(--semantic-typography-ui-secondary-line-height)
+		var(--semantic-typography-ui-secondary-font-size) / 1.55
 		var(--semantic-typography-ui-primary-font-family);
 }
 
@@ -111,16 +136,16 @@ html [data-composer-footer]:has([data-composer-figures]) {
  * Chrome: smaller window title, breadcrumb and pane tab labels.
  * ------------------------------------------------------------------------- */
 [data-title-bar-title] h1 {
-	font-size: var(--semantic-typography-ui-primary-font-size);
-	line-height: var(--semantic-typography-ui-primary-line-height);
+	font-size: var(--semantic-typography-ui-secondary-font-size);
+	line-height: var(--semantic-typography-ui-secondary-line-height);
 }
 
 [data-title-bar-subtitle] {
-	font-size: 0.8125rem;
-	line-height: 1.25rem;
+	font-size: var(--semantic-typography-ui-tertiary-font-size);
+	line-height: var(--semantic-typography-ui-tertiary-line-height);
 }
 
 [data-pane-title] {
-	font-size: 0.8125rem;
-	line-height: 1.25rem;
+	font-size: var(--semantic-typography-ui-tertiary-font-size);
+	line-height: var(--semantic-typography-ui-tertiary-line-height);
 }
