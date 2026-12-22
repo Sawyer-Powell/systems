@@ -35,8 +35,12 @@
 }
 .live:hover:not(:disabled) {
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
+	color: var(--semantic-color-icon-information);
 }
 .error:not(.live) {
+	color: var(--semantic-color-icon-warning);
+}
+.error:hover:not(:disabled) {
 	color: var(--semantic-color-icon-warning);
 }
 .dot {
@@ -74,4 +78,5 @@
 }
 .relayText {
 	white-space: pre-wrap;
+	overflow-wrap: anywhere;
 }

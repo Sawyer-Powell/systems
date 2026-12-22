@@ -149,3 +149,28 @@ html [data-composer-footer]:has([data-composer-figures]) {
 	font-size: var(--semantic-typography-ui-tertiary-font-size);
 	line-height: var(--semantic-typography-ui-tertiary-line-height);
 }
+
+/* ---------------------------------------------------------------------------
+ * Coding rail: below 48rem the rail switches to phone sizes (16px names,
+ * 14px times) even when it is a desktop sidebar. Keep the compact pair so the
+ * sidebar matches the chat body instead of towering over it.
+ * ------------------------------------------------------------------------- */
+[data-coding-rail] :is(a[data-coding-row], a[data-coding-thing], [data-coding-inert], [data-coding-fold]) {
+	font-size: var(--semantic-typography-ui-secondary-font-size);
+	line-height: var(--semantic-typography-ui-secondary-line-height);
+}
+
+[data-coding-rail] [data-coding-archived-row] :is(a, span) {
+	font-size: var(--semantic-typography-ui-secondary-font-size);
+	line-height: var(--semantic-typography-ui-secondary-line-height);
+}
+
+[data-coding-rail-actions] :is(button, a) {
+	font-size: var(--semantic-typography-ui-secondary-font-size);
+	line-height: var(--semantic-typography-ui-secondary-line-height);
+}
+
+[data-coding-rail] time {
+	font-size: var(--semantic-typography-ui-tertiary-font-size);
+	line-height: var(--semantic-typography-ui-tertiary-line-height);
+}

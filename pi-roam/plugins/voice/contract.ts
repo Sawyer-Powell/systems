@@ -5,7 +5,10 @@ import { voicePlugin } from "./plugin.ts";
 
 /**
  * The live voice gateway for one session. `attach` asks for a single-use WebSocket
- * address for the given conversation, signed in as the calling person.
+ * address for the given conversation, signed in as the calling person. The socket
+ * takes raw 24 kHz mono little-endian Int16 PCM binary frames and JSON control
+ * messages (`{type:"mute", muted}`, `{type:"end"}`), and sends PCM audio plus JSON
+ * state/notice/transcript messages.
  */
 export const Voice = voicePlugin.remote("session-voice", {
 	version: 1,
@@ -21,7 +24,7 @@ export const Voice = voicePlugin.remote("session-voice", {
 /**
  * The voice relay the session's worker calls: the underlying agent sends a concise
  * spoken message to the live voice call of a conversation (`delivered`: false when
- * no call is live there).
+ * no started call is live there or the message could not be sent).
  */
 export const VoiceAgent = voicePlugin.remote("agent", {
 	version: 1,

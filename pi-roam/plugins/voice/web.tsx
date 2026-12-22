@@ -119,8 +119,9 @@ function isActive(state: CallSnapshot = snapshot): boolean {
 }
 
 let generation = 0;
-let attachClaim: string | undefined;
+let attachClaim: { key: string; token: number } | undefined;
 let audioPromise: Promise<void> | undefined;
+let connectTimer: ReturnType<typeof setTimeout> | undefined;
 let ws: WebSocket | null = null;
 let audioCtx: AudioContext | null = null;
 let mediaStream: MediaStream | null = null;
@@ -130,8 +131,33 @@ let playbackGain: GainNode | null = null;
 const activeSources = new Set<AudioBufferSourceNode>();
 let nextPlayTime = 0;
 
+function logClient(event: string, fields?: Record<string, unknown>): void {
+	const suffix = fields && Object.keys(fields).length > 0 ? ` ${JSON.stringify(fields)}` : "";
+	console.info(`[sawyer.voice:web] ${event}${suffix}`);
+}
+
 function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+const CONNECT_TIMEOUT_MS = 30_000;
+
+function clearConnectTimer(): void {
+	if (connectTimer !== undefined) {
+		clearTimeout(connectTimer);
+		connectTimer = undefined;
+	}
+}
+
+function armConnectTimer(token: number, phase: string): void {
+	clearConnectTimer();
+	connectTimer = setTimeout(() => {
+		connectTimer = undefined;
+		if (token === generation && snapshot.phase === phase) {
+			logClient("connect timed out", { phase });
+			failCall(token, "The voice call did not connect in time.");
+		}
+	}, CONNECT_TIMEOUT_MS);
 }
 
 function flushPlayback(): void {
@@ -188,6 +214,7 @@ function playPcm(buffer: ArrayBuffer): void {
 	const ctx = audioCtx;
 	const gain = playbackGain;
 	if (!ctx || !gain) return;
+	if (!(buffer instanceof ArrayBuffer) || buffer.byteLength < 2 || buffer.byteLength % 2 !== 0) return;
 	const int16 = new Int16Array(buffer);
 	if (!int16.length) return;
 	const floatData = new Float32Array(int16.length);
@@ -200,6 +227,10 @@ function playPcm(buffer: ArrayBuffer): void {
 	source.buffer = audioBuffer;
 	source.connect(gain);
 	const now = ctx.currentTime;
+	if (nextPlayTime > now + 0.25) {
+		logClient("playback overrun; resetting queue", { aheadSeconds: Number((nextPlayTime - now).toFixed(2)) });
+		nextPlayTime = now + 0.04;
+	}
 	if (nextPlayTime < now + 0.02) nextPlayTime = now + 0.04;
 	const startAt = nextPlayTime;
 	nextPlayTime += audioBuffer.duration;
@@ -241,6 +272,7 @@ async function startAudio(token: number): Promise<void> {
 		ctx = new AudioCtor({ latencyHint: "interactive" });
 	}
 	audioCtx = ctx;
+	logClient("audio context ready", { sampleRate: ctx.sampleRate });
 	if (ctx.state === "suspended") ctx.resume().catch(() => {});
 	let stream: MediaStream;
 	try {
@@ -323,6 +355,7 @@ function reset(token: number, next: CallSnapshot): void {
 	generation += 1;
 	attachClaim = undefined;
 	audioPromise = undefined;
+	clearConnectTimer();
 	closeSocket(false);
 	flushPlayback();
 	stopAudio();
@@ -349,6 +382,7 @@ function endCall(): void {
 	generation += 1;
 	attachClaim = undefined;
 	audioPromise = undefined;
+	clearConnectTimer();
 	closeSocket(true);
 	flushPlayback();
 	stopAudio();
@@ -360,9 +394,11 @@ function begin(session?: SessionId, conversation?: ConversationKey): number {
 	generation += 1;
 	const token = generation;
 	attachClaim = undefined;
+	clearConnectTimer();
 	closeSocket(false);
 	flushPlayback();
 	stopAudio();
+	logClient("starting call", { session, conversation });
 	emit({
 		phase: "starting",
 		session,
@@ -393,6 +429,8 @@ function setDetail(token: number, detail: string): void {
 function markAttaching(token: number, session: SessionId, conversation: ConversationKey): void {
 	if (token !== generation) return;
 	attachClaim = undefined;
+	armConnectTimer(token, "attaching");
+	logClient("attaching call", { session, conversation });
 	patch({
 		phase: "attaching",
 		session,
@@ -408,15 +446,19 @@ function claimAttach(session: SessionId, conversation: ConversationKey): number 
 		return undefined;
 	}
 	const key = `${session}/${conversation}`;
-	if (attachClaim === key) return undefined;
-	attachClaim = key;
+	if (attachClaim?.key === key && attachClaim.token === generation) return undefined;
+	attachClaim = { key, token: generation };
 	return generation;
 }
 
 function openSocket(token: number, url: string): void {
 	if (token !== generation) return;
+	if (ws !== null) {
+		logClient("replacing existing socket before reconnect");
+		closeSocket(false);
+	}
 	const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-	const target = url.startsWith("ws") ? url : `${protocol}//${location.host}${url}`;
+	const target = /^wss?:\/\//i.test(url) ? url : `${protocol}//${location.host}${url}`;
 	let socket: WebSocket;
 	try {
 		socket = new WebSocket(target);
@@ -426,8 +468,11 @@ function openSocket(token: number, url: string): void {
 	}
 	socket.binaryType = "arraybuffer";
 	ws = socket;
+	armConnectTimer(token, "connecting");
+	logClient("opening voice socket", { target });
 	socket.onopen = () => {
 		if (token !== generation) return;
+		logClient("voice socket open");
 		patch({ detail: "Authorizing the voice call" });
 	};
 	socket.onmessage = (event) => {
@@ -446,11 +491,13 @@ function openSocket(token: number, url: string): void {
 			case "state": {
 				const nextPhase = typeof message.phase === "string" ? message.phase : "listening";
 				const nextDetail = typeof message.detail === "string" ? message.detail : undefined;
+				logClient("state", { phase: nextPhase, detail: nextDetail });
 				if (nextPhase === "error") {
 					failCall(token, nextDetail || "Voice call failed");
 				} else if (nextPhase === "ended") {
 					finishCall(token);
 				} else {
+					if (nextPhase !== "connecting") clearConnectTimer();
 					patch({
 						phase: SERVER_PHASES.has(nextPhase) ? (nextPhase as Phase) : snapshot.phase,
 						detail: nextDetail,
@@ -470,10 +517,12 @@ function openSocket(token: number, url: string): void {
 	};
 	socket.onerror = () => {
 		if (token !== generation) return;
+		logClient("voice socket error");
 		failCall(token, "Could not reach the Pi voice gateway.");
 	};
 	socket.onclose = (event) => {
 		if (token !== generation) return;
+		logClient("voice socket closed", { code: event.code, reason: event.reason });
 		failCall(
 			token,
 			`The voice connection closed${event.code ? ` (${event.code}${event.reason ? `: ${event.reason}` : ""})` : ""}.`,
@@ -481,10 +530,22 @@ function openSocket(token: number, url: string): void {
 	};
 }
 
+type VoicePageHandle = { dispose(): void };
+const VOICE_PAGE_KEY = "__sawyerVoiceClient";
 if (typeof window !== "undefined") {
-	window.addEventListener("pagehide", () => {
-		if (snapshot.phase !== "idle") endCall();
-	});
+	const holder = globalThis as unknown as Record<string, VoicePageHandle | undefined>;
+	// A plugin reload replaces this module: tear down the previous module's call so its mic and socket do not linger.
+	holder[VOICE_PAGE_KEY]?.dispose();
+	const onPageHide = () => {
+		if (isActive(snapshot)) endCall();
+	};
+	window.addEventListener("pagehide", onPageHide);
+	holder[VOICE_PAGE_KEY] = {
+		dispose: () => {
+			window.removeEventListener("pagehide", onPageHide);
+			if (snapshot.phase !== "idle") endCall();
+		},
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +560,10 @@ function StartVoice({ workspace }: { readonly workspace: WorkspaceId }) {
 	const links = useLinks();
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	const state = useSyncExternalStore(subscribe, getSnapshot);
-	const active = isActive(state);
+	const live = isActive(state);
+	// Only this start screen's own call (before a session exists, or while attaching to the new one) is shown live.
+	const active = live && (state.session === undefined || state.phase === "starting" || state.phase === "attaching");
+	const error = state.session === undefined ? state.error : undefined;
 	const mounted = useRef(true);
 	useEffect(() => {
 		mounted.current = true;
@@ -595,7 +659,7 @@ function StartVoice({ workspace }: { readonly workspace: WorkspaceId }) {
 		<VoiceButton
 			active={active}
 			blocked={blocked}
-			error={state.error}
+			error={error}
 			detail={state.detail}
 			phase={state.phase}
 			onClick={() => void start()}
@@ -609,6 +673,11 @@ function SessionVoice({ session, conversation }: { readonly session: SessionId; 
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
 	const state = useSyncExternalStore(subscribe, getSnapshot);
 	const active = isActive(state);
+	const mine = active && state.session === session && state.conversation === conversation;
+	const myError =
+		state.phase === "error" && state.session === session && state.conversation === conversation
+			? state.error
+			: undefined;
 
 	useEffect(() => {
 		if (state.phase !== "attaching" || state.session !== session || state.conversation !== conversation) return;
@@ -637,7 +706,7 @@ function SessionVoice({ session, conversation }: { readonly session: SessionId; 
 	}
 
 	const start = async () => {
-		if (active) {
+		if (mine) {
 			endCall();
 			return;
 		}
@@ -655,10 +724,10 @@ function SessionVoice({ session, conversation }: { readonly session: SessionId; 
 
 	return (
 		<VoiceButton
-			active={active}
+			active={mine}
 			blocked={blocked}
-			error={state.error}
-			detail={state.detail}
+			error={myError}
+			detail={mine ? state.detail : undefined}
 			phase={state.phase}
 			onClick={() => void start()}
 		/>
