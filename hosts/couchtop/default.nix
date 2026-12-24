@@ -144,6 +144,8 @@ in
   networking.firewall.interfaces."tailscale0" = {
     allowedTCPPorts = [
       8096  # Jellyfin
+      8081  # Calibre book server
+      8791  # Backup status dashboard
       3060  # PDF OCR web server
       47990 # Moonshine control panel (HTTPS)
     ];
@@ -178,6 +180,32 @@ in
 
   users.groups.media = {};
   users.users.jellyfin.extraGroups = [ "media" "render" "video" ];
+
+  # ── Calibre book server ────────────────────────────
+  # Serves the e-book library at /bigdata/calibre over the tailnet only
+  # (port 8081 opened on tailscale0 above, not on the LAN/public firewall).
+  # Runs as the module's `calibre-server` user; the library must be readable
+  # (and writable for metadata updates) by that user.
+  # trusted-ips lets tailnet clients use the built-in web upload/add-books
+  # panel without auth. Its config dir is /bigdata/calibre-config, where the
+  # DeACSM/DeDRM plugins and keys are installed, so uploads decrypt on import.
+  # LD_LIBRARY_PATH lets DeACSM find libcrypto.
+  services.calibre-server = {
+    enable = true;
+    libraries = [ "/bigdata/calibre" ];
+    port = 8081;
+    host = "0.0.0.0";
+    openFirewall = false;
+    extraFlags = [
+      "--trusted-ips=127.0.0.1/32,::1/128,100.64.0.0/10,fd7a:115c:a1e0::/48"
+    ];
+  };
+  systemd.services.calibre-server.environment = {
+    CALIBRE_CONFIG_DIRECTORY = "/bigdata/calibre-config";
+    LD_LIBRARY_PATH = "${pkgs.openssl.out}/lib";
+  };
+  # oscrypto's ctypes.find_library() shells out to `ld` to locate libcrypto.
+  systemd.services.calibre-server.path = [ pkgs.binutils ];
 
   # ── PDF OCR web server ──────────────────────────────
   # Listens on all interfaces, but the firewall only opens port 3060 on
@@ -442,6 +470,7 @@ in
 
   # ── User host-specific groups ───────────────────────
   users.users.sawyer.extraGroups = [
+    "calibre-server"
     "gamemode"
     "i2c"
     "media"
@@ -458,6 +487,95 @@ in
   # ── Gamepad hardware ───────────────────────────────
   hardware.xone.enable = true;              # Xbox wireless dongle
   hardware.steam-hardware.enable = true;    # udev rules + uinput for Steam Input
+
+  # ── Backup to Backblaze B2 ─────────────────────────
+  # Everything critical lives under /bigdata/backup; live paths are symlinks
+  # managed by hosts/couchtop/backup-symlinks.sh. Restic does not follow
+  # symlinks, so only the real backup root is enumerated here.
+  services.restic.backups.couchtop = {
+    initialize = true;
+    repository = "b2:sawyer-backup:couchtop";
+    passwordFile = "/etc/restic/password";
+    environmentFile = "/etc/restic/env";
+    paths = [
+      "/bigdata/backup"
+      "/etc/ssh"
+      "/etc/ocr-webserver/env"
+      "/var/lib/jellyfin"
+      "/var/lib/private/golink"
+    ];
+    exclude = [
+      "**/.Trash-*"
+      "**/.thumbnails"
+      "**/cache"
+      "**/cache/**"
+      "**/caches"
+      "**/caches/**"
+      "**/log"
+      "**/log/**"
+      "**/*.tmp"
+    ];
+    timerConfig = {
+      OnCalendar = "daily";
+      Persistent = true;
+      RandomizedDelaySec = "30m";
+    };
+  };
+
+  # ── Backup status dashboard ────────────────────────
+  # Tailnet-only read-only page summarizing restic runs, snapshots, timers,
+  # and approximate progress of an in-flight backup.
+  systemd.services.backup-status = {
+    description = "Restic backup status dashboard";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    path = [ pkgs.systemd pkgs.coreutils ];
+    serviceConfig = {
+      ExecStart = "${pkgs.python3}/bin/python3 ${./backup-status.py}";
+      Restart = "on-failure";
+      RestartSec = "5s";
+    };
+  };
+
+  # Prune weekly and verify a sample monthly so the daily backup stays short.
+  systemd.services.restic-prune-couchtop = {
+    description = "Prune old restic backups";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "/run/current-system/sw/bin/restic-couchtop forget --prune --keep-daily 7 --keep-weekly 4 --keep-monthly 12";
+    };
+  };
+  systemd.timers.restic-prune-couchtop = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = { OnCalendar = "weekly"; Persistent = true; RandomizedDelaySec = "1h"; };
+  };
+  systemd.services.restic-check-couchtop = {
+    description = "Verify restic backup data";
+    wants = [ "network-online.target" ];
+    after = [ "network-online.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "/run/current-system/sw/bin/restic-couchtop check --read-data-subset=1/20";
+    };
+  };
+  systemd.timers.restic-check-couchtop = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = { OnCalendar = "monthly"; Persistent = true; RandomizedDelaySec = "1h"; };
+  };
+
+  # Install and run the symlink manifest after the backup tree is present.
+  system.activationScripts.backupSymlinks = {
+    deps = [ "users" ];
+    text = ''
+      if [ -d /bigdata/backup ]; then
+        ${pkgs.coreutils}/bin/install -m 0755 ${./backup-symlinks.sh} /bigdata/backup/symlink.sh
+        ${pkgs.bash}/bin/bash /bigdata/backup/symlink.sh
+      fi
+    '';
+  };
 
   system.stateVersion = "25.11";
 }
