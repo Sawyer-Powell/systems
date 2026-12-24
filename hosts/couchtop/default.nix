@@ -147,9 +147,12 @@ in
       8081  # Calibre book server
       8791  # Backup status dashboard
       3060  # PDF OCR web server
+      22000 # Syncthing
       47990 # Moonshine control panel (HTTPS)
     ];
     allowedUDPPorts = [
+      22000  # Syncthing QUIC
+      21027  # Syncthing local discovery
       47990 # Moonshine browser stream (WebTransport / PyroWave)
     ];
   };
@@ -260,6 +263,7 @@ in
     jq
     ripgrep
     gh
+    obsidian-headless
     python314
     (pkgs.mpv.override { youtubeSupport = false; })
     nodejs_22
@@ -487,6 +491,82 @@ in
   # ── Gamepad hardware ───────────────────────────────
   hardware.xone.enable = true;              # Xbox wireless dongle
   hardware.steam-hardware.enable = true;    # udev rules + uinput for Steam Input
+
+  # ── Obsidian Headless continuous sync ──────────────
+  # Keeps the vault current on couchtop via Obsidian Sync (E2EE), without
+  # running the desktop app. Do not also enable Sync in couchtop's desktop
+  # Obsidian app.
+  systemd.services.obsidian-headless = {
+    description = "Obsidian Headless continuous vault sync";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "network-online.target" ];
+    wants = [ "network-online.target" ];
+    path = [ pkgs.obsidian-headless ];
+    environment = {
+      HOME = "/home/sawyer";
+    };
+    serviceConfig = {
+      Type = "simple";
+      User = "sawyer";
+      Group = "users";
+      WorkingDirectory = "/bigdata/backup/documents/sawyer-vault";
+      ExecStart = "${pkgs.obsidian-headless}/bin/ob sync --path /bigdata/backup/documents/sawyer-vault --continuous";
+      Restart = "on-failure";
+      RestartSec = "10";
+    };
+  };
+
+  # ── Syncthing ──────────────────────────────────────
+  # Always-on hub for the Dwarf Fortress save folder. Live game paths on the
+  # Mac/Deck sync through this device; the canonical copy lives under
+  # /bigdata/backup/games/df/save and is symlinked from the couchtop DF path.
+  services.syncthing = {
+    enable = true;
+    user = "sawyer";
+    group = "users";
+    dataDir = "/home/sawyer";
+    configDir = "/home/sawyer/.config/syncthing";
+    databaseDir = "/home/sawyer/.local/state/syncthing-db";
+    cert = "/bigdata/backup/syncthing/couchtop-cert.pem";
+    key = "/bigdata/backup/syncthing/couchtop-key.pem";
+    overrideDevices = true;
+    overrideFolders = true;
+    settings = {
+      options = {
+        globalAnnounceEnabled = false;
+        localAnnounceEnabled = false;
+        relaysEnabled = false;
+        natEnabled = false;
+        urAccepted = -1;
+      };
+      devices = {
+        personal-macbook = {
+          id = "TCAPANM-4FBJTQF-FGEGIQ4-VRIPVFP-BQDDDGQ-7TPIVIL-HM7YKHC-4YIKIQM";
+          addresses = [ "tcp://100.86.20.6:22000" "dynamic" ];
+        };
+        metta-deck = {
+          id = "6IYXRVZ-MWHYSLS-OA72O6Q-3XAM5FJ-XVK2P7J-IS6X4GT-SE2FF2T-ND44PQV";
+          addresses = [ "tcp://100.64.71.70:22000" "dynamic" ];
+        };
+      };
+      folders = {
+        "df-save" = {
+          path = "/bigdata/backup/games/df/save";
+          label = "Dwarf Fortress saves";
+          type = "sendreceive";
+          devices = [ "personal-macbook" "metta-deck" ];
+          ignorePatterns = [ "current" "*.tmp" ];
+        };
+        "personal-macbook-backups" = {
+          path = "/bigdata/backup/personal-macbook-backups";
+          label = "personal-macbook-backups";
+          type = "sendreceive";
+          devices = [ "personal-macbook" ];
+          ignorePatterns = [ "(?d).DS_Store" "(?d).osxphotos_export.db*" ];
+        };
+      };
+    };
+  };
 
   # ── Backup to Backblaze B2 ─────────────────────────
   # Everything critical lives under /bigdata/backup; live paths are symlinks

@@ -58,5 +58,6 @@ link /home/sawyer/Sync              home/sync
 link /home/sawyer/.ssh              home/ssh
 link /home/sawyer/.gnupg            home/gnupg
 link /home/sawyer/.config/calibre   home/config-calibre
+link "/home/sawyer/.local/share/Bay 12 Games/Dwarf Fortress" games/df
 
 exit "$fail"

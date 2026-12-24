@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Tiny read-only dashboard for couchtop's restic B2 backups."""
+"""Read-only dashboard for couchtop's restic B2 backups."""
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -18,9 +19,21 @@ UNITS = {
     "prune": "restic-prune-couchtop",
     "check": "restic-check-couchtop",
 }
-EXCLUDE_DIRS = {".thumbnails", "cache", "caches", "log", ".Trash-1000"}
+INCLUDE_FILE = "/run/restic-backups-couchtop/includes"
 CACHE = {}
 CACHE_LOCK = threading.Lock()
+SNAP_LOCK = threading.Lock()
+SNAP_STATE = {"snapshots": [], "error": None, "updated": 0, "loading": True}
+MON_LOCK = threading.Lock()
+MON_STATE = {"stage": "idle", "read_bps": 0, "write_bps": 0, "net_bps": 0,
+             "pct": 0.0, "raw_pct": 0.0, "rchar": 0, "egress": 0, "updated": 0}
+STAGES = {
+    "starting": ("Starting backup", "Preparing the repository and source list."),
+    "scanning": ("Reading files", "Reading, chunking, and compressing source files."),
+    "scanning_uploading": ("Reading and uploading", "Reading files while streaming packs to B2."),
+    "uploading": ("Uploading to B2", "File scan complete. The snapshot is created when the upload finishes."),
+    "finalizing": ("Finalizing snapshot", "Writing repository indexes and snapshot metadata."),
+}
 
 
 def run(cmd, timeout=15):
@@ -29,8 +42,8 @@ def run(cmd, timeout=15):
         return p.returncode, p.stdout, p.stderr
     except subprocess.TimeoutExpired:
         return 124, "", f"timeout after {timeout}s"
-    except Exception as e:
-        return 1, "", str(e)
+    except Exception as ex:
+        return 1, "", str(ex)
 
 
 def cached(key, ttl, fn):
@@ -52,13 +65,60 @@ def fmt_bytes(n):
         return "—"
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if abs(n) < 1024 or unit == "TiB":
-            return f"{n:.1f} {unit}" if unit != "B" else f"{int(n)} B"
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
         n /= 1024
     return str(n)
 
 
+def fmt_rate(n):
+    return f"{fmt_bytes(n)}/s"
+
+
+def fmt_elapsed(start_str):
+    try:
+        t = datetime.strptime(start_str.strip(), "%a %Y-%m-%d %H:%M:%S %Z")
+    except Exception:
+        return ""
+    sec = max(0, int((datetime.now() - t).total_seconds()))
+    if sec < 60:
+        return f"{sec}s"
+    if sec < 3600:
+        return f"{sec // 60}m {sec % 60}s"
+    return f"{sec // 3600}h {(sec % 3600) // 60}m"
+
+
+def e(x):
+    return html.escape("" if x is None else str(x), quote=True)
+
+
+def fmt_int(n):
+    try:
+        return f"{int(n):,}"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def plural(n, word):
+    return f"{fmt_int(n)} {word}" + ("" if int(n) == 1 else "s")
+
+
+def fmt_sys_time(s):
+    s = (s or "").strip()
+    if not s:
+        return "—"
+    parts = s.split(" ", 1)
+    return parts[1] if len(parts) == 2 and parts[0].isalpha() else s
+
+
+def env_value(svc, key):
+    val = svc.get("Environment", "")
+    m = re.search(r"(?:^|\s)" + re.escape(key) + r"=([^\s]+)", val)
+    return m.group(1) if m else ""
+
+
 def service_props(unit):
-    props = "ActiveState,SubState,Result,MainPID,ExecMainStatus,ExecMainStartTimestamp,ExecMainExitTimestamp,MemoryCurrent,CPUUsageNSec,IPIngressBytes,IPEgressBytes"
+    props = ("ActiveState,SubState,Result,MainPID,ExecMainStatus,ExecMainStartTimestamp,"
+             "ExecMainExitTimestamp,MemoryCurrent,CPUUsageNSec,IPIngressBytes,IPEgressBytes,Environment")
     rc, out, err = run(["systemctl", "show", unit, "-p", props], timeout=5)
     d = {}
     for line in out.splitlines():
@@ -67,69 +127,6 @@ def service_props(unit):
             d[k] = v
     d["_error"] = err.strip() if rc != 0 else ""
     return d
-
-
-def timer_rows():
-    units = [UNITS["backup"] + ".timer", UNITS["prune"] + ".timer", UNITS["check"] + ".timer"]
-    rc, out, err = run(
-        ["systemctl", "list-timers", "--all", "--no-pager", "--output=json"] + units,
-        timeout=5,
-    )
-    if rc != 0:
-        return [], err.strip()
-    try:
-        data = json.loads(out or "[]")
-    except Exception as e:
-        return [], str(e)
-    rows = []
-    for t in data:
-        rows.append({
-            "unit": t.get("unit", ""),
-            "activates": t.get("activates", ""),
-            "next": fmt_epoch_usec(t.get("next", 0)),
-            "last": fmt_epoch_usec(t.get("last", 0)),
-        })
-    return rows, ""
-
-
-def fmt_epoch_usec(v):
-    try:
-        sec = float(v) / 1_000_000
-    except (TypeError, ValueError):
-        return "—"
-    if sec <= 0:
-        return "—"
-    return datetime.fromtimestamp(sec).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-
-
-def snapshots():
-    def fetch():
-        rc, out, err = run([RESTIC, "snapshots", "--json", "--no-lock"], timeout=15)
-        if rc != 0:
-            return {"error": (err.strip() or out.strip() or f"exit {rc}")[:500]}
-        try:
-            data = json.loads(out or "[]")
-        except Exception as e:
-            return {"error": f"bad json: {e}"}
-        return {"snapshots": data}
-    return cached("snapshots", 45, fetch)
-
-
-def total_bytes():
-    def calc():
-        total = 0
-        for root, dirs, files in os.walk("/bigdata/backup"):
-            dirs[:] = [d for d in dirs if d not in EXCLUDE_DIRS and not d.startswith(".Trash-")]
-            for name in files:
-                path = os.path.join(root, name)
-                try:
-                    st = os.lstat(path)
-                    if not os.path.islink(path):
-                        total += st.st_size
-                except OSError:
-                    pass
-        return total
-    return cached("total_bytes", 300, calc)
 
 
 def proc_io(pid):
@@ -146,172 +143,517 @@ def proc_io(pid):
         return {}
 
 
-def journal_tail(unit, lines=20):
-    rc, out, err = run(
-        ["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso"],
-        timeout=5,
-    )
+def fmt_epoch_usec(v):
+    try:
+        sec = float(v) / 1_000_000
+    except (TypeError, ValueError):
+        return "—"
+    return datetime.fromtimestamp(sec).astimezone().strftime("%Y-%m-%d %H:%M:%S %Z") if sec > 0 else "—"
+
+
+def timer_rows():
+    units = [UNITS[k] + ".timer" for k in ("backup", "prune", "check")]
+    rc, out, err = run(["systemctl", "list-timers", "--all", "--no-pager", "--output=json"] + units, timeout=5)
     if rc != 0:
-        return err.strip() or out.strip()
-    return out.strip()
+        return {}, err.strip()
+    try:
+        data = json.loads(out or "[]")
+    except Exception as ex:
+        return {}, str(ex)
+    rows = {}
+    for t in data:
+        rows[t.get("unit", "")] = {
+            "unit": t.get("unit", ""), "activates": t.get("activates", ""),
+            "next": fmt_epoch_usec(t.get("next", 0)), "last": fmt_epoch_usec(t.get("last", 0)),
+        }
+    return rows, ""
+
+
+def journal_lines(unit, n=120):
+    rc, out, _ = run(["journalctl", "-u", unit, "-n", str(n), "--no-pager", "-o", "short-iso"], timeout=5)
+    return out.splitlines() if rc == 0 else []
+
+
+def restic_progress():
+    prog = None
+    for line in journal_lines(UNITS["backup"] + ".service", 250):
+        idx = line.find("{")
+        if idx < 0:
+            continue
+        try:
+            obj = json.loads(line[idx:])
+        except Exception:
+            continue
+        if obj.get("message_type") == "status":
+            prog = obj
+    return prog
+
+
+def snapshot_refresh():
+    rc, out, err = run([RESTIC, "snapshots", "--json", "--no-lock"], timeout=30)
+    if rc != 0:
+        val = {"error": (err.strip() or out.strip() or f"exit {rc}")[:500]}
+    else:
+        try:
+            val = {"snapshots": json.loads(out or "[]")}
+        except Exception as ex:
+            val = {"error": f"bad json: {ex}"}
+    with SNAP_LOCK:
+        SNAP_STATE.update(val)
+        SNAP_STATE["updated"] = time.time()
+        SNAP_STATE["loading"] = False
+
+
+def snapshot_loop():
+    while True:
+        try:
+            snapshot_refresh()
+        except Exception as ex:
+            with SNAP_LOCK:
+                SNAP_STATE.update({"error": str(ex), "updated": time.time(), "loading": False})
+        time.sleep(120)
+
+
+def snapshots():
+    with SNAP_LOCK:
+        return dict(SNAP_STATE)
+
+
+def monitor_state():
+    with MON_LOCK:
+        return dict(MON_STATE)
+
+
+def scan_path(path):
+    total = 0
+    files = 0
+    if os.path.isdir(path):
+        for root, _dirs, names in os.walk(path):
+            for name in names:
+                try:
+                    st = os.lstat(os.path.join(root, name))
+                    if not os.path.islink(os.path.join(root, name)):
+                        total += st.st_size
+                        files += 1
+                except OSError:
+                    pass
+    else:
+        try:
+            st = os.lstat(path)
+            total = 0 if os.path.islink(path) else st.st_size
+            files = 0 if os.path.islink(path) else 1
+        except OSError:
+            pass
+    return total, files
+
+
+def includes_file_paths():
+    try:
+        with open(INCLUDE_FILE) as f:
+            paths = [line.strip() for line in f if line.strip()]
+            if paths:
+                return paths
+    except OSError:
+        pass
+    # The runtime include file is removed after a run; read the unit's static
+    # include list from the pre-start script so this follows NixOS config.
+    rc, out, _ = run(["systemctl", "show", UNITS["backup"] + ".service", "-p", "ExecStartPre"], timeout=5)
+    m = re.search(r"path=([^ ;]+)", out)
+    if m:
+        try:
+            script = open(m.group(1)).read()
+            m2 = re.search(r"(/nix/store/\S+-staticPaths)", script)
+            if m2:
+                with open(m2.group(1)) as f:
+                    paths = [line.strip() for line in f if line.strip()]
+                    if paths:
+                        return paths
+        except OSError:
+            pass
+    return []
+
+
+def source_breakdown():
+    def calc():
+        includes = includes_file_paths()
+        items = []
+        root = "/bigdata/backup"
+        if os.path.isdir(root):
+            for name in sorted(os.listdir(root)):
+                path = os.path.join(root, name)
+                size, files = scan_path(path)
+                items.append({"path": path, "size": size, "files": files})
+        for path in includes:
+            if path == root or path.startswith(root + "/"):
+                continue
+            size, files = scan_path(path)
+            items.append({"path": path, "size": size, "files": files})
+        items.sort(key=lambda x: x["path"])
+        return {"items": items, "total_bytes": sum(i["size"] for i in items),
+                "total_files": sum(i["files"] for i in items), "include_count": len(includes)}
+    return cached("sources", 180, calc)
+
+
+def total_bytes():
+    return source_breakdown().get("total_bytes", 0)
+
+
+def monitor_loop():
+    prev = None
+    while True:
+        try:
+            svc = service_props(UNITS["backup"] + ".service")
+            pid = svc.get("MainPID", "0")
+            running = svc.get("ActiveState") in ("active", "activating") and pid not in ("", "0", None)
+            now = time.time()
+            if running:
+                io = proc_io(pid)
+                rchar, wchar = io.get("rchar", 0), io.get("wchar", 0)
+                try:
+                    egress = int(svc.get("IPEgressBytes", "0") or 0)
+                except ValueError:
+                    egress = 0
+                total = total_bytes()
+                raw_pct = min(100.0, rchar * 100.0 / total) if total and rchar else 0.0
+                pct = min(99.0, raw_pct)
+                if prev and prev["pid"] == pid:
+                    dt = max(now - prev["t"], 0.2)
+                    old = monitor_state()
+                    read_bps = old["read_bps"] * 0.6 + max(0.0, (rchar - prev["rchar"]) / dt) * 0.4
+                    write_bps = old["write_bps"] * 0.6 + max(0.0, (wchar - prev["wchar"]) / dt) * 0.4
+                    net_bps = old["net_bps"] * 0.6 + max(0.0, (egress - prev["egress"]) / dt) * 0.4
+                    if raw_pct >= 99.5:
+                        stage = "uploading" if net_bps > 20_000 else "finalizing"
+                    elif read_bps > 200_000:
+                        stage = "scanning_uploading" if net_bps > 50_000 else "scanning"
+                    elif net_bps > 20_000:
+                        stage = "uploading"
+                    else:
+                        stage = "finalizing"
+                else:
+                    read_bps = write_bps = net_bps = 0.0
+                    stage = "starting"
+                prev = {"pid": pid, "t": now, "rchar": rchar, "wchar": wchar, "egress": egress}
+                with MON_LOCK:
+                    MON_STATE.update({"stage": stage, "read_bps": round(read_bps), "write_bps": round(write_bps),
+                                      "net_bps": round(net_bps), "pct": round(pct, 1), "raw_pct": round(raw_pct, 1),
+                                      "rchar": rchar, "egress": egress, "updated": now})
+            else:
+                prev = None
+                with MON_LOCK:
+                    MON_STATE.update({"stage": "idle", "read_bps": 0, "write_bps": 0, "net_bps": 0, "updated": now})
+        except Exception:
+            pass
+        time.sleep(2)
 
 
 def collect():
     svc = service_props(UNITS["backup"] + ".service")
     prune = service_props(UNITS["prune"] + ".service")
     check = service_props(UNITS["check"] + ".service")
-    timers, terr = timer_rows()
+    timers, timer_err = timer_rows()
     snaps = snapshots()
+    mon = monitor_state()
+    prog = restic_progress()
+    sources = source_breakdown()
     pid = svc.get("MainPID", "0")
     io = proc_io(pid)
-    total = total_bytes()
-    rchar = io.get("rchar", 0)
-    pct = min(100.0, rchar * 100.0 / total) if total and rchar else 0.0
     running = svc.get("ActiveState") in ("active", "activating") and pid not in ("", "0", None)
     snap_list = snaps.get("snapshots", [])
     latest = snap_list[-1] if snap_list else None
-    if svc.get("Result") in ("exit-code", "signal", "timeout", "watchdog") and not running:
-        health, color = "Backup service failed", "red"
+    stage = mon.get("stage", "idle") if running else "idle"
+    prog_pct = None
+    if prog and isinstance(prog.get("percent_done"), (int, float)):
+        prog_pct = max(0.0, min(100.0, prog["percent_done"] * 100.0))
+
+    if not running and svc.get("Result") in ("exit-code", "signal", "timeout", "watchdog"):
+        health, color, headline = "Backup failed", "red", "The last backup run failed"
+        desc = "Check the recent logs below."
     elif running:
-        health, color = ("First backup in progress" if not snap_list else "Backup running"), "amber"
+        health, color = "Backup running", "amber"
+        headline, desc = STAGES.get(stage, ("Backup running", ""))
     elif snaps.get("error"):
-        health, color = "Repository error", "red"
+        health, color, headline = "Repository error", "red", "Could not read snapshots"
+        desc = "The snapshot list could not be fetched from B2."
     elif not latest:
-        health, color = "No snapshots yet", "amber"
+        health, color, headline = "No snapshots yet", "amber", "No completed backups yet"
+        desc = "A snapshot appears after the first upload commits."
     else:
-        health, color = "Healthy", "green"
+        health, color, headline = "Healthy", "green", f"Last snapshot {latest.get('short_id', latest.get('id', '?'))}"
+        desc = f"Completed at {latest.get('time', '?')}. No backup is running right now."
+
+    start = fmt_sys_time(svc.get("ExecMainStartTimestamp", ""))
+    repo = env_value(svc, "RESTIC_REPOSITORY") or "restic repository"
+    egress = svc.get("IPEgressBytes", "0")
+    ingress = svc.get("IPIngressBytes", "0")
+    read_rate, net_rate, pct = mon.get("read_bps", 0), mon.get("net_bps", 0), mon.get("pct", 0)
+    prog_line = ""
+    if prog:
+        prog_line = (f"\nrestic progress: {prog_pct:.1f}% · files {prog.get('files_done')}/{prog.get('total_files')}"
+                     f" · bytes {fmt_bytes(prog.get('bytes_done'))}/{fmt_bytes(prog.get('total_bytes'))}"
+                     f" · ETA {prog.get('seconds_remaining')}s")
+
+    done_latest = (not running) and bool(latest)
+    steps = []
+    # 1 prepare
+    if running or done_latest:
+        prepare_status = "done"
+    else:
+        prepare_status = "pending"
+    prepare_detail = "repository ready" if (running or done_latest) else "waiting"
+    prepare_tip = (f"Repository: {repo}\nUnit: {UNITS['backup']}.service\nStarted: {start or '—'}\n"
+                   f"Result: {svc.get('Result', '—')} · exit {svc.get('ExecMainStatus', '—')}")
+    steps.append({"n": 1, "title": "Prepare", "status": prepare_status, "detail": prepare_detail, "tip": prepare_tip})
+
+    # 2 read
+    if running and stage in ("starting", "scanning", "scanning_uploading"):
+        read_status = "active"
+        read_detail = f"~{pct}% (approx) · {fmt_rate(read_rate)}" if stage == "scanning" else (
+            f"~{pct}% (approx) · streaming" if stage == "scanning_uploading" else "starting…")
+    elif running:
+        read_status, read_detail = "done", "scan complete"
+    elif done_latest:
+        read_status, read_detail = "done", "complete"
+    else:
+        read_status, read_detail = "pending", "waiting"
+    read_tip = (f"Sources: {plural(sources['include_count'], 'configured path')} · "
+                f"{fmt_bytes(sources['total_bytes'])} · {plural(sources['total_files'], 'file')}\n"
+                f"Read this run: {fmt_bytes(mon.get('rchar', io.get('rchar', 0)))} (includes re-reads; % approximate)\n"
+                f"Read rate: {fmt_rate(read_rate)}{prog_line}")
+    steps.append({"n": 2, "title": "Read files", "status": read_status, "detail": read_detail, "tip": read_tip,
+                  "progress": pct if read_status == "active" and stage in ("scanning", "scanning_uploading") else None})
+
+    # 3 upload
+    if running and stage in ("scanning_uploading", "uploading"):
+        up_status = "active"
+        up_detail = f"{fmt_bytes(egress)} sent · {fmt_rate(net_rate)}"
+        if prog_pct is not None:
+            up_detail = f"{prog_pct:.1f}% · {up_detail}"
+    elif running and stage == "finalizing":
+        up_status, up_detail = "done", f"{fmt_bytes(egress)} sent"
+    elif done_latest:
+        up_status, up_detail = "done", "complete"
+    else:
+        up_status, up_detail = "pending", "waiting"
+    up_tip = (f"Repository: {repo}\nSent: {fmt_bytes(egress)} out · {fmt_bytes(ingress)} in\nRate: {fmt_rate(net_rate)}"
+              + (prog_line or "\nExact progress is unavailable for this run; it started before JSON progress was enabled."))
+    steps.append({"n": 3, "title": "Upload to B2", "status": up_status, "detail": up_detail, "tip": up_tip,
+                  "progress": prog_pct if up_status == "active" and prog_pct is not None else None})
+
+    # 4 commit
+    if running and stage == "finalizing":
+        commit_status, commit_detail = "active", "writing snapshot…"
+    elif done_latest:
+        commit_status, commit_detail = "done", f"{latest.get('short_id', latest.get('id', '?'))} · {latest.get('time', '?')}"
+    else:
+        commit_status, commit_detail = "pending", "after upload"
+    commit_tip = (f"Latest snapshot: {latest.get('short_id', latest.get('id', '?'))} at {latest.get('time', '?')}"
+                  if latest else "No snapshot exists yet.")
+    steps.append({"n": 4, "title": "Commit snapshot", "status": commit_status, "detail": commit_detail, "tip": commit_tip})
+
+    maintenance = []
+    for key in ("prune", "check"):
+        u = prune if key == "prune" else check
+        tm = timers.get(UNITS[key] + ".timer", {})
+        maintenance.append({
+            "name": key, "unit": UNITS[key] + ".service",
+            "next": tm.get("next", "—"), "last": tm.get("last", "—"),
+            "state": f"{u.get('ActiveState', '—')}/{u.get('SubState', '—')}", "result": u.get("Result", "—"),
+            "tip": (f"Unit: {UNITS[key]}.service\nNext: {tm.get('next', '—')}\nLast: {tm.get('last', '—')}\n"
+                    f"State: {u.get('ActiveState', '—')}/{u.get('SubState', '—')} · {u.get('Result', '—')}\n"
+                    f"Last exit: {u.get('ExecMainExitTimestamp', '') or '—'}"),
+        })
+
     return {
-        "health": {"label": health, "color": color},
-        "running": running,
-        "service": svc,
-        "prune": prune,
-        "check": check,
-        "timers": timers,
-        "timers_error": terr,
-        "snapshots": snaps,
-        "latest": latest,
-        "total_bytes": total,
-        "proc_io": io,
-        "progress_pct": round(pct, 1),
+        "health": {"label": health, "color": color}, "headline": headline, "description": desc,
+        "running": running, "stage": stage, "repo": repo, "service": svc, "prune": prune, "check": check,
+        "timers": timers, "timers_error": timer_err, "snapshots": snaps, "latest": latest,
+        "sources": sources, "monitor": mon, "progress": prog,
+        "progress_pct": prog_pct if prog_pct is not None else pct,
+        "scan_complete": running and stage in ("uploading", "finalizing"),
+        "steps": steps, "maintenance": maintenance,
         "disk": shutil.disk_usage("/bigdata")._asdict() if os.path.exists("/bigdata") else None,
-        "journal": {
-            "backup": journal_tail(UNITS["backup"] + ".service", 25),
-            "prune": journal_tail(UNITS["prune"] + ".service", 8),
-            "check": journal_tail(UNITS["check"] + ".service", 8),
-        },
+        "journal": {k: "\n".join(journal_lines(UNITS[k] + ".service", n))
+                    for k, n in (("backup", 25), ("prune", 8), ("check", 8))},
     }
 
 
-def e(x):
-    return html.escape("" if x is None else str(x))
+CSS = """
+:root{--bg:#f5f6f8;--card:#fff;--line:#dfe4ec;--text:#1f2937;--muted:#667085;--pad:20px;--gap:16px;--radius:10px}
+*{box-sizing:border-box}
+body{font:15px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif;margin:0;color:var(--text);background:var(--bg)}
+main{max-width:1000px;margin:0 auto;padding:28px 20px 56px}
+header{margin:0 0 var(--gap)}
+h1{font-size:1.55rem;line-height:1.2;margin:0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:var(--pad);margin:0 0 var(--gap)}
+.muted{color:var(--muted);font-size:.88rem}
+.badge{display:inline-block;padding:3px 10px;border-radius:99px;font-weight:650;font-size:.82rem}
+.green{background:#dcfce7;color:#166534}.amber{background:#fef3c7;color:#92400e}.red{background:#fee2e2;color:#991b1b}
+.hero-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px}
+a{color:#1d4ed8}
+.hero-title{font-size:1.35rem;line-height:1.3;font-weight:650;margin:0 0 6px;color:#111827}
+.hero-desc{margin:0 0 14px;color:#4b5563;font-size:.95rem}
+.meta{display:flex;flex-wrap:wrap;gap:6px 22px;padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:0 0 14px;font-size:.88rem;color:var(--muted)}
+.meta b{color:var(--text);font-weight:600}
+.steps{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+@media(max-width:800px){.steps{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.steps{grid-template-columns:1fr}}
+.step{position:relative;border:1px solid var(--line);border-radius:8px;padding:12px;background:#fafbfc;min-height:104px;outline:none}
+.step.done{border-color:#bbf7d0;background:#f6fdf8}
+.step.active{border-color:#93c5fd;background:#f0f7ff}
+.step.pending > :not(.tooltip){opacity:.72}
+.step-head{display:flex;justify-content:space-between;font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin-bottom:6px}
+.step.done .step-icon{color:#15803d}.step.active .step-icon{color:#1d4ed8}
+.step-title{font-weight:650;font-size:.95rem;margin-bottom:3px}
+.step-detail{font-size:.84rem;color:#546174;overflow-wrap:anywhere}
+.bar{height:8px;background:#e5e9f0;border-radius:99px;overflow:hidden;margin:8px 0 0}
+.bar>div{height:100%;background:#3b82f6;transition:width 1.2s linear;border-radius:99px}
+.tooltip{display:none;position:absolute;z-index:20;left:0;top:calc(100% + 6px);width:min(340px,90vw);background:#111827;color:#f9fafb;padding:10px 12px;border-radius:8px;font-size:.82rem;line-height:1.45;white-space:pre-line;box-shadow:0 8px 24px rgba(15,23,42,.22)}
+.step:hover .tooltip,.step:focus .tooltip,.source:hover .tooltip,.source:focus .tooltip,.maint-card:hover .tooltip,.maint-card:focus .tooltip{display:block}
+.section-title{font-size:.78rem;font-weight:650;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);margin:0 0 10px}
+.card-sub{margin:0 0 8px;color:var(--muted);font-size:.88rem}
+.source{display:flex;justify-content:space-between;gap:16px;padding:7px 0;border-bottom:1px solid #eef1f5;position:relative;outline:none}
+.source:last-of-type{border-bottom:0}
+.path{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.84rem;overflow-wrap:anywhere}
+.source-side{color:var(--muted);white-space:nowrap;font-size:.86rem;font-variant-numeric:tabular-nums}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid #eef1f5;vertical-align:top}
+th{font-size:.76rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:650}
+td code{font-size:.84rem}
+.maint{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:600px){.maint{grid-template-columns:1fr}}
+.maint-card{position:relative;border:1px solid var(--line);border-radius:8px;padding:12px;background:#fafbfc;outline:none}
+.maint-card h3{font-size:.92rem;margin:0 0 8px;font-weight:650}
+.row{display:flex;justify-content:space-between;gap:8px;font-size:.85rem;color:#546174;padding:2px 0}
+.row span:last-child{color:var(--text);text-align:right}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.8rem}
+details{margin-top:4px}
+summary{cursor:pointer;font-weight:600;color:#344054}
+pre{background:#111827;color:#e5e7eb;padding:12px;border-radius:8px;overflow:auto;font-size:12px;line-height:1.45;max-height:300px}
+"""
 
 
-def render(data):
-    svc = data["service"]
-    io = data["proc_io"]
-    latest = data["latest"]
-    snap = data["snapshots"]
-    parts = [
-        "<!doctype html><html><head><meta charset='utf-8'>",
-        "<meta http-equiv='refresh' content='15'>",
-        "<meta name='viewport' content='width=device-width, initial-scale=1'>",
-        "<title>couchtop backups</title><style>",
-        "body{font:15px system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem;color:#222;background:#fafafa}",
-        "h1{margin:0 0 .3rem} h2{font-size:1.05rem;margin:1.5rem 0 .4rem} a{color:#1657b8}",
-        ".card{background:#fff;border:1px solid #ddd;border-radius:8px;padding:1rem;margin:.8rem 0}",
-        ".badge{display:inline-block;padding:.15rem .5rem;border-radius:99px;font-weight:600}",
-        ".green{background:#d9f7e3;color:#116329}.amber{background:#fff2cc;color:#7a5600}.red{background:#ffd9d9;color:#a40000}",
-        ".bar{height:14px;background:#e7e7e7;border-radius:7px;overflow:hidden;margin:.5rem 0}",
-        ".bar>div{height:100%;background:#4a8fe7}",
-        "table{border-collapse:collapse;width:100%;background:#fff}th,td{border:1px solid #e3e3e3;padding:.35rem .5rem;text-align:left;vertical-align:top}",
-        "th{background:#f1f1f1;font-weight:600}code,pre{font-family:ui-monospace,monospace}pre{background:#111;color:#eee;padding:.7rem;border-radius:6px;overflow:auto;font-size:12px;line-height:1.35}",
-        ".muted{color:#666;font-size:.9rem}.grid{display:grid;grid-template-columns:1fr 1fr;gap:1rem}@media(max-width:700px){.grid{grid-template-columns:1fr}}",
-        "</style></head><body>",
-        "<h1>couchtop backups</h1>",
-        f"<p class='muted'>restic → <code>b2:sawyer-backup:couchtop</code> · refreshed {e(datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z'))} · <a href='/api'>JSON</a></p>",
-        f"<div class='card'><span class='badge {e(data['health']['color'])}'>{e(data['health']['label'])}</span> ",
-    ]
+def render_dashboard(data):
+    svc, mon, snap, sources = data["service"], data["monitor"], data["snapshots"], data["sources"]
+    out = []
+    out.append(
+        "<section class='card'>"
+        f"<div class='hero-top'><span class='badge {e(data['health']['color'])}'>{e(data['health']['label'])}</span>"
+        f"<span class='muted'>refreshed {e(datetime.now().astimezone().strftime('%Y-%m-%d %H:%M:%S %Z'))} · <a href='/api'>JSON</a></span></div>"
+        f"<h2 class='hero-title'>{e(data['headline'])}</h2>"
+        f"<p class='hero-desc'>{e(data['description'])}</p>"
+    )
+    meta = []
     if data["running"]:
-        parts.append(
-            f"<p><strong>Backup running</strong> since {e(svc.get('ExecMainStartTimestamp'))} "
-            f"(PID {e(svc.get('MainPID'))}).</p>"
-            f"<div class='bar'><div style='width:{data['progress_pct']}%'></div></div>"
-            f"<p class='muted'>~{data['progress_pct']}% of the backup tree read "
-            f"({e(fmt_bytes(io.get('rchar', 0)))} / {e(fmt_bytes(data['total_bytes']))} bytes; approximate while scanning). "
-            f"Network: {e(fmt_bytes(svc.get('IPEgressBytes')))} out, {e(fmt_bytes(svc.get('IPIngressBytes')))} in. "
-            f"Memory: {e(fmt_bytes(svc.get('MemoryCurrent')))}.</p>"
-        )
+        meta.append(f"<span>Running since <b>{e(fmt_sys_time(svc.get('ExecMainStartTimestamp', '')))}</b> ({e(fmt_elapsed(svc.get('ExecMainStartTimestamp', '')))})</span>")
     else:
-        parts.append(
-            f"<p>Backup unit state: <strong>{e(svc.get('ActiveState'))}/{e(svc.get('SubState'))}</strong>, "
-            f"result: <strong>{e(svc.get('Result'))}</strong>, last exit: {e(svc.get('ExecMainExitTimestamp'))}.</p>"
-        )
-    if latest:
-        parts.append(
-            f"<p>Latest snapshot: <code>{e(latest.get('short_id', latest.get('id', '?')))}</code> "
-            f"at {e(latest.get('time', '?'))}.</p>"
-        )
-    parts.append("</div>")
+        meta.append(f"<span>Last exit <b>{e(fmt_sys_time(svc.get('ExecMainExitTimestamp') or ''))}</b></span>")
+        meta.append(f"<span>Result <b>{e(svc.get('Result') or '—')}</b></span>")
+    meta.append(f"<span>Memory <b>{e(fmt_bytes(svc.get('MemoryCurrent')))}</b></span>")
+    meta.append(f"<span>Data set <b>{e(fmt_bytes(sources['total_bytes']))} · {plural(sources['total_files'], 'file')}</b></span>")
+    out.append("<div class='meta'>" + "".join(meta) + "</div>")
 
-    parts.append("<h2>Snapshots</h2>")
+    icons = {"done": "✓", "active": "●", "pending": "○"}
+    out.append("<div class='steps'>")
+    for st in data["steps"]:
+        status = st["status"]
+        out.append(
+            f"<div class='step {status}' tabindex='0'>"
+            f"<div class='step-head'><span>Step {st['n']}</span><span class='step-icon'>{icons.get(status, '○')}</span></div>"
+            f"<div class='step-title'>{e(st['title'])}</div>"
+            f"<div class='step-detail'>{e(st['detail'])}</div>"
+        )
+        if st.get("progress") is not None:
+            out.append(f"<div class='bar'><div style='width:{st['progress']}%'></div></div>")
+        out.append(f"<div class='tooltip'>{e(st['tip'])}</div></div>")
+    out.append("</div></section>")
+
+    out.append("<section class='card'><h2 class='section-title'>Backed up paths</h2>")
+    out.append(f"<p class='card-sub'>{plural(len(sources['items']), 'path')} · {e(fmt_bytes(sources['total_bytes']))} across {plural(sources['total_files'], 'file')}</p>")
+    big = [i for i in sources["items"] if i["size"] >= 20 * 1024 * 1024]
+    small = [i for i in sources["items"] if i["size"] < 20 * 1024 * 1024]
+    rows = list(big)
+    if len(small) > 1:
+        rows.append({
+            "path": f"other ({len(small)} small paths)",
+            "size": sum(i["size"] for i in small),
+            "files": sum(i["files"] for i in small),
+            "tip": "\n".join(f"{i['path']} · {fmt_bytes(i['size'])} · {plural(i['files'], 'file')}" for i in small),
+        })
+    elif small:
+        rows.extend(small)
+    for item in rows:
+        tip = item.get("tip") or f"{item['path']}\n{plural(item['files'], 'file')} · {fmt_bytes(item['size'])}"
+        out.append(
+            f"<div class='source' tabindex='0'><span class='path'>{e(item['path'])}</span>"
+            f"<span class='source-side'>{e(fmt_bytes(item['size']))} · {plural(item['files'], 'file')}</span>"
+            f"<div class='tooltip'>{e(tip)}</div></div>"
+        )
+    out.append(f"<p class='muted' style='margin:10px 0 0'>Repository: <span class='mono'>{e(data['repo'])}</span></p></section>")
+
+    out.append("<section class='card'><h2 class='section-title'>Snapshots</h2>")
     if snap.get("error"):
-        parts.append(f"<div class='card red'>restic snapshots error: <code>{e(snap['error'])}</code></div>")
+        out.append(f"<p class='muted'>restic snapshots error: <code>{e(snap['error'])}</code></p>")
+    elif snap.get("loading"):
+        out.append("<p class='muted'>Loading snapshots…</p>")
     elif not snap.get("snapshots"):
-        parts.append("<div class='card'>No snapshots yet.</div>")
+        out.append("<p class='muted'>No completed snapshot yet.</p>")
     else:
-        parts.append("<table><tr><th>ID</th><th>Time</th><th>Host</th><th>Paths</th><th>Tags</th></tr>")
+        out.append("<table><tr><th>Snapshot</th><th>Time</th><th>Host</th><th>Paths</th><th>Tags</th></tr>")
         for s in reversed(snap["snapshots"][-20:]):
-            paths = ", ".join(s.get("paths") or [])
-            tags = ", ".join(s.get("tags") or [])
-            parts.append(
-                "<tr>"
-                f"<td><code>{e(s.get('short_id', s.get('id', '?')))}</code></td>"
-                f"<td>{e(s.get('time', '?'))}</td>"
-                f"<td>{e(s.get('hostname', ''))}</td>"
-                f"<td>{e(paths)}</td>"
-                f"<td>{e(tags)}</td>"
-                "</tr>"
+            out.append(
+                f"<tr><td><code>{e(s.get('short_id', s.get('id', '?')))}</code></td>"
+                f"<td>{e(s.get('time', '?'))}</td><td>{e(s.get('hostname', ''))}</td>"
+                f"<td>{e(', '.join(s.get('paths') or []))}</td><td>{e(', '.join(s.get('tags') or []))}</td></tr>"
             )
-        parts.append("</table>")
+        out.append("</table>")
+    out.append("</section>")
 
-    parts.append("<h2>Timers</h2>")
-    if data["timers_error"]:
-        parts.append(f"<div class='card red'>{e(data['timers_error'])}</div>")
-    else:
-        parts.append("<table><tr><th>Timer</th><th>Activates</th><th>Next</th><th>Last</th></tr>")
-        for t in data["timers"]:
-            parts.append(
-                f"<tr><td>{e(t['unit'])}</td><td>{e(t['activates'])}</td>"
-                f"<td>{e(t['next'])}</td><td>{e(t['last'])}</td></tr>"
-            )
-        parts.append("</table>")
-
-    parts.append("<h2>Units</h2><table><tr><th>Unit</th><th>State</th><th>Result</th><th>Last exit</th><th>Status</th></tr>")
-    for label, key in (("backup", "service"), ("prune", "prune"), ("check", "check")):
-        u = data[key]
-        parts.append(
-            f"<tr><td>{e(UNITS[label])}</td><td>{e(u.get('ActiveState'))}/{e(u.get('SubState'))}</td>"
-            f"<td>{e(u.get('Result'))}</td><td>{e(u.get('ExecMainExitTimestamp'))}</td>"
-            f"<td>{e(u.get('ExecMainStatus'))}</td></tr>"
+    out.append("<section class='card'><h2 class='section-title'>Timers</h2><div class='maint'>")
+    for m in data["maintenance"]:
+        out.append(
+            f"<div class='maint-card' tabindex='0'><h3>{e(m['name'])}</h3>"
+            f"<div class='row'><span>Next</span><span>{e(m['next'])}</span></div>"
+            f"<div class='row'><span>Last</span><span>{e(m['last'])}</span></div>"
+            f"<div class='row'><span>State</span><span>{e(m['state'])} · {e(m['result'])}</span></div>"
+            f"<div class='tooltip'>{e(m['tip'])}</div></div>"
         )
-    parts.append("</table>")
+    out.append("</div></section>")
 
-    parts.append("<h2>Recent logs</h2>")
+    out.append("<section class='card'><details><summary>Logs</summary>")
     for label in ("backup", "prune", "check"):
-        parts.append(f"<h3>{e(label)}</h3><pre>{e(data['journal'][label])}</pre>")
+        out.append(f"<h3 class='section-title' style='margin-top:12px'>{e(label)}</h3><pre>{e(data['journal'][label])}</pre>")
+    out.append("</details></section>")
+    return "".join(out)
 
-    parts.append("</body></html>")
-    return "".join(parts)
+
+def full_page(data):
+    return (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>couchtop backups</title><style>" + CSS + "</style></head><body><main>"
+        "<header><h1>couchtop backups</h1></header>"
+        "<div id='dash'>" + render_dashboard(data) + "</div>"
+        "</main><script>"
+        "let busy=false;const dash=document.getElementById('dash');"
+        "function paused(){const a=document.activeElement;return dash.querySelector('.step:hover,.source:hover,.maint-card:hover,details[open]')||(a&&dash.contains(a));}"
+        "async function tick(){if(busy||paused())return;busy=true;"
+        "try{const r=await fetch('/fragment',{cache:'no-store'});if(r.ok){const t=await r.text();if(t!==dash.dataset.last){dash.innerHTML=t;dash.dataset.last=t;}}}"
+        "catch(e){}finally{busy=false}}"
+        "dash.dataset.last=dash.innerHTML;setInterval(tick,5000);"
+        "</script></body></html>"
+    )
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.split("?")[0] in ("/api", "/status.json"):
-            body = json.dumps(collect(), default=str).encode()
-            ctype = "application/json"
-        elif self.path.split("?")[0] in ("/", "/index.html"):
-            body = render(collect()).encode()
-            ctype = "text/html; charset=utf-8"
+        path = self.path.split("?", 1)[0]
+        if path in ("/api", "/status.json"):
+            body, ctype = json.dumps(collect(), default=str).encode(), "application/json"
+        elif path == "/fragment":
+            body, ctype = render_dashboard(collect()).encode(), "text/html; charset=utf-8"
+        elif path in ("/", "/index.html"):
+            body, ctype = full_page(collect()).encode(), "text/html; charset=utf-8"
         else:
             self.send_response(404)
             self.end_headers()
@@ -329,4 +671,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"backup-status listening on {HOST}:{PORT}", flush=True)
+    threading.Thread(target=snapshot_loop, daemon=True).start()
+    threading.Thread(target=monitor_loop, daemon=True).start()
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
